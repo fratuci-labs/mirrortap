@@ -3,10 +3,13 @@ VERSION ?= 0.1.0
 LDFLAGS := -s -w -X main.version=$(VERSION)
 GO_ENV := CGO_ENABLED=0
 
-ANDROID_HOME ?= $(HOME)/Library/Android/sdk
-JAVA_HOME ?= $(shell if [ -d "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" ]; then echo "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"; else /usr/libexec/java_home -v 17 2>/dev/null || true; fi)
+ANDROID_HOME ?= $(or $(ANDROID_SDK_ROOT),$(HOME)/Library/Android/sdk)
+DEFAULT_MAC_JAVA := $(shell if [ -d "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" ]; then echo "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"; elif [ -x /usr/libexec/java_home ]; then /usr/libexec/java_home -v 17 2>/dev/null || true; fi)
+ifneq ($(strip $(DEFAULT_MAC_JAVA)),)
+JAVA_HOME ?= $(DEFAULT_MAC_JAVA)
+endif
 
-.PHONY: all build test build-all build-lean android-libs android-native android-test android-apk clean
+.PHONY: all build test build-all build-lean macos-app android-libs android-native android-test android-apk clean
 
 all: test build
 
@@ -31,6 +34,9 @@ build-lean:
 	@mkdir -p bin
 	$(GO_ENV) go build -trimpath -tags "no_telegram no_discord no_slack no_imap" -ldflags="$(LDFLAGS)" -o bin/$(APP)-lean ./cmd/mirrortap
 
+macos-app:
+	VERSION="$(VERSION)" bash scripts/build-macos-app.sh
+
 android-libs:
 	@mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/x86_64
 	$(GO_ENV) GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o android/app/src/main/jniLibs/arm64-v8a/libmirrortap.so ./cmd/mirrortap
@@ -45,8 +51,9 @@ android-test:
 android-apk: android-libs android-native
 	cd android && JAVA_HOME="$(JAVA_HOME)" ANDROID_HOME="$(ANDROID_HOME)" ./gradlew assembleDebug --no-daemon
 	@mkdir -p dist
+	@cp android/app/build/outputs/apk/debug/app-debug.apk dist/$(APP)-android.apk
 	@cp android/app/build/outputs/apk/debug/app-debug.apk dist/$(APP)-android-debug.apk
-	@ls -lh dist/$(APP)-android-debug.apk
+	@ls -lh dist/$(APP)-android.apk
 
 clean:
 	rm -rf bin dist android/app/src/main/jniLibs

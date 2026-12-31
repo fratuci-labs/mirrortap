@@ -77,8 +77,9 @@ CGO_ENABLED=0 go build -tags "no_telegram no_discord no_slack no_imap" -o bin/mi
 ```bash
 make test         # CGO_ENABLED=0 go test -v ./...
 make build-all    # Linux/macOS/Windows amd64 + arm64 binaries in dist/
+make macos-app    # Native universal macOS MirrorTap.app (.dmg & .zip) in dist/
 make android-test # Android Kotlin unit tests
-make android-apk  # Builds arm64-v8a & x86_64 Go libs + Android debug APK in dist/
+make android-apk  # Builds arm64-v8a & x86_64 Go + NDK Whisper/Opus libs + Android APK in dist/
 ```
 
 ---

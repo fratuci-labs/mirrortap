@@ -6,7 +6,7 @@ set -euo pipefail
 #  2) libmirrortap_opusdec.so (standalone OGG/Opus -> 16 kHz mono WAV decoder via libogg + libopus + libopusfile)
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 WHISPER_TAG="${MIRRORTAP_WHISPER_CPP_TAG:-v1.9.6}"
 ABIS="${MIRRORTAP_ANDROID_ABIS:-arm64-v8a x86_64}"
 
@@ -17,8 +17,8 @@ OPUSDEC_CACHE="$CACHE_ROOT/opusdec-v1"
 OPUSDEC_SRC="$ROOT_DIR/android/native/opusdec.c"
 
 NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
-CMAKE_BIN="$(ls "$ANDROID_HOME"/cmake/*/bin/cmake 2>/dev/null | sort -V | tail -n 1 || true)"
-NINJA_BIN="$(ls "$ANDROID_HOME"/cmake/*/bin/ninja 2>/dev/null | sort -V | tail -n 1 || true)"
+CMAKE_BIN="$(ls "$ANDROID_HOME"/cmake/*/bin/cmake 2>/dev/null | sort -V | tail -n 1 || command -v cmake || true)"
+NINJA_BIN="$(ls "$ANDROID_HOME"/cmake/*/bin/ninja 2>/dev/null | sort -V | tail -n 1 || command -v ninja || true)"
 NDK_LLVM_BIN="$(ls -d "$NDK_DIR"/toolchains/llvm/prebuilt/*/bin 2>/dev/null | head -n 1 || true)"
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
 
