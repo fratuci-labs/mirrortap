@@ -21,6 +21,7 @@ import (
 type Options struct {
 	Cursors       storage.CursorStore
 	NeedAudio     func() bool
+	VoiceOnly     func() bool
 	AudioMaxBytes func() int64
 }
 
@@ -32,6 +33,7 @@ type Source struct {
 	cfg           config.ChannelConfig
 	cursors       storage.CursorStore
 	needAudio     func() bool
+	voiceOnly     func() bool
 	audioMaxBytes func() int64
 	emit          event.EventSink
 	status        event.SourceStatus
@@ -55,6 +57,7 @@ func New(cfg config.ChannelConfig, opts Options) (*Source, error) {
 		cfg:           cfg,
 		cursors:       opts.Cursors,
 		needAudio:     opts.NeedAudio,
+		voiceOnly:     opts.VoiceOnly,
 		audioMaxBytes: opts.AudioMaxBytes,
 		status: event.SourceStatus{
 			ChannelID:   cfg.ID,
@@ -411,8 +414,9 @@ func (s *Source) ingestRaw(
 	}
 
 	var audio *event.AudioPayload
-	if s.needAudio != nil && s.needAudio() {
-		maxBytes := int64(25 << 20)
+	// Email attachments are file uploads (not native protocol PTT voice notes); never emit binary audio when VoiceOnly is active.
+	if !s.isVoiceOnly() && s.needAudio != nil && s.needAudio() {
+		maxBytes := int64(5 << 20)
 		if s.audioMaxBytes != nil {
 			if m := s.audioMaxBytes(); m > 0 {
 				maxBytes = m
@@ -422,8 +426,9 @@ func (s *Source) ingestRaw(
 			if (att.Kind == "audio" || strings.HasPrefix(strings.ToLower(att.MimeType), "audio/")) && i < len(parsed.AttachmentPayloads) {
 				payload := parsed.AttachmentPayloads[i]
 				if len(payload) > 0 && int64(len(payload)) <= maxBytes {
+					cp := append([]byte(nil), payload...)
 					audio = &event.AudioPayload{
-						Data:     payload,
+						Data:     cp,
 						MimeType: att.MimeType,
 						FileName: att.FileName,
 					}
@@ -431,6 +436,12 @@ func (s *Source) ingestRaw(
 				}
 			}
 		}
+	}
+	for i := range parsed.AttachmentPayloads {
+		for j := range parsed.AttachmentPayloads[i] {
+			parsed.AttachmentPayloads[i][j] = 0
+		}
+		parsed.AttachmentPayloads[i] = nil
 	}
 
 	if err := emit(ctx, event.IncomingEvent{Event: ev, Audio: audio, IsHistorySync: isInitialSync}); err != nil {
@@ -609,6 +620,13 @@ func (s *Source) resolvePollFolders(cli *client, f event.FilterConfig) []resolve
 	}
 	s.mu.Unlock()
 	return out
+}
+
+func (s *Source) isVoiceOnly() bool {
+	if s.voiceOnly == nil {
+		return true
+	}
+	return s.voiceOnly()
 }
 
 func isInternalSender(addr, ownEmail string, patterns []string) bool {

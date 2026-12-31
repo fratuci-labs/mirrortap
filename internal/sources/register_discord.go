@@ -17,11 +17,17 @@ func init() {
 				}
 				return false
 			},
+			VoiceOnly: func() bool {
+				if deps.VoiceOnly != nil {
+					return deps.VoiceOnly(cfg.ID)
+				}
+				return true
+			},
 			AudioMaxBytes: func() int64 {
 				if deps.AudioMaxBytes != nil {
 					return deps.AudioMaxBytes(cfg.ID)
 				}
-				return 25 << 20
+				return 5 << 20
 			},
 		})
 	})

@@ -82,13 +82,13 @@ type Dispatcher struct {
 	started  bool
 }
 
-// NewDispatcher creates a Dispatcher backed by db (may be nil in passthrough mode).
+// NewDispatcher creates a Dispatcher backed by db (may be nil in passthrough mode; defaults to passthrough).
 func NewDispatcher(db *sql.DB, client *webhook.Client, cfg config.DeliveryConfig, resolve TargetResolver) *Dispatcher {
 	if client == nil {
 		client = webhook.NewClient("dev")
 	}
 	if cfg.Mode == "" {
-		cfg.Mode = config.DeliveryModeOutbox
+		cfg.Mode = config.DeliveryModePassthrough
 	}
 	if cfg.Workers <= 0 {
 		cfg.Workers = 4
@@ -183,6 +183,9 @@ func (d *Dispatcher) Enqueue(ctx context.Context, evt event.Event) (inserted boo
 
 	if cfg.Mode == config.DeliveryModePassthrough || d.db == nil {
 		if !d.markRAMSeen(idempKey) {
+			for i := range raw {
+				raw[i] = 0
+			}
 			return false, nil
 		}
 		d.wg.Add(1)
@@ -232,7 +235,13 @@ func (d *Dispatcher) markRAMSeen(key string) bool {
 
 func (d *Dispatcher) deliverPassthrough(channelID, idempKey string, target config.WebhookConfig, payload []byte, cfg config.DeliveryConfig) {
 	d.inFlightRAM.Add(1)
-	defer d.inFlightRAM.Add(-1)
+	defer func() {
+		// Zero serialized webhook JSON bytes in RAM immediately upon completion.
+		for i := range payload {
+			payload[i] = 0
+		}
+		d.inFlightRAM.Add(-1)
+	}()
 
 	maxTries := 3
 	if cfg.MaxAttempts > 0 && cfg.MaxAttempts < maxTries {
@@ -261,10 +270,12 @@ func (d *Dispatcher) deliverPassthrough(channelID, idempKey string, target confi
 		if !res.Retryable() || attempt == maxTries {
 			return
 		}
-		delay := d.backoffDuration(attempt, cfg.BaseBackoffSec, cfg.MaxBackoffSec)
-		if delay > 10*time.Second {
-			delay = 10 * time.Second
+		// Fast in-RAM retry backoff: 1s, 2s, 4s for transient network/5xx/429 errors.
+		secs := 1 << (attempt - 1)
+		if secs > 4 {
+			secs = 4
 		}
+		delay := time.Duration(secs) * time.Second
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

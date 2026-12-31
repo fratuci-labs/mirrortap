@@ -26,7 +26,7 @@ import (
 	"github.com/fratuci-labs/mirrortap/internal/webhook"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	var (
@@ -37,10 +37,10 @@ func main() {
 		dataDir              = flag.String("data-dir", "", "Directory for SQLite session/cursor/outbox state")
 		webhookURL           = flag.String("webhook-url", "", "Global destination webhook URL")
 		webhookSecret        = flag.String("webhook-secret", "", "Global webhook secret (HMAC-SHA256 + Bearer)")
-		deliveryMode         = flag.String("delivery-mode", "", "Delivery mode: outbox (ephemeral SQLite) or passthrough (RAM only)")
+		deliveryMode         = flag.String("delivery-mode", "", "Delivery mode: passthrough (RAM only, default) or outbox (ephemeral SQLite)")
 		enableAudioRelay     = flag.Bool("enable-audio-relay", false, "Enable temporary local HTTP audio relay (/media/<id>)")
 		mediaTTLSec          = flag.Int("media-ttl-sec", 0, "Ephemeral audio relay TTL in seconds (default 600)")
-		mediaMaxMB           = flag.Int("media-max-mb", 0, "Maximum audio file size in MiB (default 25)")
+		mediaMaxMB           = flag.Int("media-max-mb", 0, "Maximum audio file size in MiB (default 5)")
 		mediaTempDir         = flag.String("media-temp-dir", "", "Parent temp directory for ephemeral audio relay")
 		mediaBaseURL         = flag.String("media-base-url", "", "External/local base URL used in audio_url")
 		mediaToken           = flag.String("media-token", "", "Bearer token for /media/<id> (defaults to webhook secret)")

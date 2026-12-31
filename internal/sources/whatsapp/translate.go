@@ -152,6 +152,12 @@ func TranslateMessage(channelID string, v *events.Message, groupTitle string) (e
 	}
 	ev.BodyText = body
 	ev.Attachments = atts
+	for _, a := range atts {
+		if a.IsVoice {
+			ev.IsVoice = true
+			break
+		}
+	}
 	return ev, true
 }
 
@@ -238,6 +244,12 @@ func TranslateFBMessage(channelID string, v *events.FBMessage, groupTitle string
 	}
 	ev.BodyText = body
 	ev.Attachments = atts
+	for _, a := range atts {
+		if a.IsVoice {
+			ev.IsVoice = true
+			break
+		}
+	}
 	return ev, true
 }
 
@@ -250,7 +262,8 @@ func extractFBContent(c *waConsumerApplication.ConsumerApplication_Content) (str
 	case c.GetImageMessage() != nil:
 		return c.GetImageMessage().GetCaption().GetText(), []event.Attachment{{Kind: "image", MimeType: "image/jpeg"}}
 	case c.GetAudioMessage() != nil:
-		return "", []event.Attachment{{Kind: "audio", MimeType: "audio/ogg"}}
+		isVoice := c.GetAudioMessage().GetPTT()
+		return "", []event.Attachment{{Kind: "audio", MimeType: "audio/ogg", IsVoice: isVoice}}
 	case c.GetDocumentMessage() != nil:
 		return "", []event.Attachment{{Kind: "document", MimeType: "application/octet-stream", FileName: c.GetDocumentMessage().GetFileName()}}
 	case c.GetVideoMessage() != nil:
@@ -279,12 +292,18 @@ func extractContent(msg *waE2E.Message) (string, []event.Attachment) {
 		}}
 	case msg.GetAudioMessage() != nil:
 		au := msg.GetAudioMessage()
+		isVoice := au.GetPTT()
+		fn := "audio.ogg"
+		if isVoice {
+			fn = "voice.ogg"
+		}
 		return "", []event.Attachment{{
 			Kind:            "audio",
 			MimeType:        nonEmpty(au.GetMimetype(), "audio/ogg; codecs=opus"),
-			FileName:        "audio.ogg",
+			FileName:        fn,
 			SizeBytes:       int64(au.GetFileLength()),
 			DurationSeconds: int(au.GetSeconds()),
+			IsVoice:         isVoice,
 		}}
 	case msg.GetDocumentMessage() != nil:
 		doc := msg.GetDocumentMessage()

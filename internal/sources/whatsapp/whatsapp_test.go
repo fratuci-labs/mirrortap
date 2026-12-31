@@ -83,7 +83,7 @@ func TestTranslateMessageCreateEditDeleteAndAudio(t *testing.T) {
 		t.Fatalf("unexpected delete event: ok=%v ev=%+v", ok, evDel)
 	}
 
-	// 4. Audio voice note
+	// 4. Audio voice note (PTT = true) vs non-voice music attachment (PTT = false) vs > 5 MiB PTT
 	audEvt := &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{Chat: chat, Sender: chat},
@@ -95,12 +95,75 @@ func TestTranslateMessageCreateEditDeleteAndAudio(t *testing.T) {
 				Mimetype:   proto.String("audio/ogg; codecs=opus"),
 				FileLength: proto.Uint64(18432),
 				Seconds:    proto.Uint32(12),
+				PTT:        proto.Bool(true),
 			},
 		},
 	}
 	evAud, ok := TranslateMessage("ch_main", audEvt, "")
-	if !ok || !evAud.HasAudio() || len(evAud.Attachments) != 1 || evAud.Attachments[0].DurationSeconds != 12 {
-		t.Fatalf("unexpected audio event: ok=%v ev=%+v", ok, evAud)
+	if !ok || !evAud.HasAudio() || !evAud.IsVoice || len(evAud.Attachments) != 1 || !evAud.Attachments[0].IsVoice || evAud.Attachments[0].DurationSeconds != 12 {
+		t.Fatalf("unexpected voice PTT event: ok=%v ev=%+v", ok, evAud)
+	}
+
+	musicEvt := &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chat, Sender: chat},
+			ID:            "3EB0MP3",
+			Timestamp:     ts,
+		},
+		Message: &waE2E.Message{
+			AudioMessage: &waE2E.AudioMessage{
+				Mimetype:   proto.String("audio/mpeg"),
+				FileLength: proto.Uint64(512000),
+				Seconds:    proto.Uint32(180),
+				PTT:        proto.Bool(false),
+			},
+		},
+	}
+	evMusic, ok := TranslateMessage("ch_main", musicEvt, "")
+	if !ok || evMusic.IsVoice || len(evMusic.Attachments) != 1 || evMusic.Attachments[0].IsVoice {
+		t.Fatalf("expected non-PTT music marked IsVoice=false, got %+v", evMusic)
+	}
+
+	// Verify maybeDownloadAudio downloads PTT <= 5 MiB, skips PTT == false, and skips PTT > 5 MiB.
+	var dlCalls atomic.Int32
+	src, err := New(config.ChannelConfig{ID: "ch_main", Driver: config.DriverWhatsApp, Enabled: true}, Options{
+		NeedAudio:     func() bool { return true },
+		VoiceOnly:     func() bool { return true },
+		AudioMaxBytes: func() int64 { return 5 << 20 },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	src.mediaDownloader = func(context.Context, *waE2E.Message) ([]byte, error) {
+		dlCalls.Add(1)
+		return []byte("OPUS-VOICE-BYTES"), nil
+	}
+
+	gotVoice := src.maybeDownloadAudio(context.Background(), nil, audEvt.Message, evAud, false)
+	if gotVoice == nil || !gotVoice.IsVoice || string(gotVoice.Data) != "OPUS-VOICE-BYTES" || dlCalls.Load() != 1 {
+		t.Fatalf("expected PTT voice note downloaded, got %+v dlCalls=%d", gotVoice, dlCalls.Load())
+	}
+
+	gotMusic := src.maybeDownloadAudio(context.Background(), nil, musicEvt.Message, evMusic, false)
+	if gotMusic != nil || dlCalls.Load() != 1 {
+		t.Fatalf("expected non-PTT mp3 NOT downloaded, got %+v dlCalls=%d", gotMusic, dlCalls.Load())
+	}
+
+	bigEvt := &events.Message{
+		Info: audEvt.Info,
+		Message: &waE2E.Message{
+			AudioMessage: &waE2E.AudioMessage{
+				Mimetype:   proto.String("audio/ogg; codecs=opus"),
+				FileLength: proto.Uint64(6 << 20), // 6 MiB > 5 MiB limit
+				Seconds:    proto.Uint32(2500),
+				PTT:        proto.Bool(true),
+			},
+		},
+	}
+	evBig, _ := TranslateMessage("ch_main", bigEvt, "")
+	gotBig := src.maybeDownloadAudio(context.Background(), nil, bigEvt.Message, evBig, false)
+	if gotBig != nil || dlCalls.Load() != 1 {
+		t.Fatalf("expected >5 MiB PTT voice note NOT downloaded, got %+v dlCalls=%d", gotBig, dlCalls.Load())
 	}
 }
 

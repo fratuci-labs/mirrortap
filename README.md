@@ -30,12 +30,12 @@ It passively taps messaging/chat events from multiple platforms and forwards the
     - Automatically hibernates `whisper-server` after 5 minutes of inactivity to release RAM. On Android, an internal loopback bridge decodes OGG/Opus via NDK `libmirrortap_opusdec.so` (with `MediaExtractor`+`MediaCodec` fallback) and manages NDK `libwhisper_server.so`.
     - Also supports `openai_compatible` HTTP APIs (OpenAI / Groq / faster-whisper) and custom `command` CLIs.
     - Emits `message.created` immediately with `transcription.status: "pending"` (zero real-time latency), then emits a correlated `message.transcribed` event pointing back via `target_message_id` + original `occurred_at`. Also supports `sync` mode.
-  - **Zero-Media Webhook Output (`zero_media`)**: Guarantees zero media URLs or blobs leave the webhook (and optionally strips `attachments`), even while transcribing voice notes transiently.
+  - **Voice-Only In-RAM Base64 (`send_voice_base64: true`, `voice_only: true`, 5 MiB cap)**: By default, captures **strictly native protocol voice notes / PTT** (`<= 5 MiB`) directly in RAM, emits `"is_voice": true`, `"audio_base64"`, and `"audio_mime"` in the webhook JSON, and immediately zeroes the audio buffer in memory — **zero temporary audio files ever touch disk** (non-PTT `.mp3`/`.wav` attachments are never downloaded).
+  - **Zero-Media Webhook Output (`zero_media.enabled: true`)**: When enabled, downloads zero audio bytes and guarantees zero media blobs/URLs leave the webhook (and optionally strips `attachments`).
   - **Pure-Regex Password & Credential Redaction (`redaction`)**: Linear-time Go RE2 regexes (ReDoS-proof) masking passwords (PT/EN), URL credentials, `Authorization`/Bearer headers, JWTs, PEM private keys, AWS/GCP/OpenAI/Anthropic/Stripe/GitHub/GitLab/Slack/Discord/Telegram/Azure API keys, `.env` lines, optional OTP/2FA codes, plus custom user regex rules.
-  - **Ephemeral Audio Relay (`--enable-audio-relay=true`)**: Optional temporary `GET http://127.0.0.1:8787/media/<id>` with TTL (default 10m), max file cap (default 25 MiB), periodic sweeper, shutdown cleanup, and `Authorization: Bearer` protection.
-- **Flexible Delivery Modes**:
-  - `delivery.mode: "outbox"` *(default)*: Deduplicated SQLite outbox with exponential backoff + jitter; **deletes rows immediately after HTTP 2xx** (`delete_on_delivery: true`) so SQLite never accumulates message history.
-  - `delivery.mode: "passthrough"`: 100% RAM stateless pass-through (zero message text touches disk).
+- **Zero-Message-Persistence Delivery by Default**:
+  - `delivery.mode: "passthrough"` *(default)*: 100% RAM stateless pass-through with short in-memory retries (1s/2s/4s) and immediate RAM buffer zeroing — **zero message content is ever written to SQLite** (`mirrortap.sqlite` persists strictly protocol sessions, cursors, and settings).
+  - `delivery.mode: "outbox"` *(optional)*: Deduplicated SQLite outbox with exponential backoff + jitter; **deletes rows immediately after HTTP 2xx** (`delete_on_delivery: true`).
 - **Local Mini-UI (`127.0.0.1:8787`)**: Embedded 2-tab web UI (**Entrada** for channels/pairing/direct-vs-selected-groups filters; **Saída** for destination webhook, delivery mode, zero-media, on-demand Whisper models, regex redaction tester, and outbox/errors). Refuses non-loopback bind unless `--allow-remote` is explicitly passed.
 - **Android App (`android/`)**: Native Kotlin + Jetpack Compose wrapper running `libmirrortap.so`, NDK `libwhisper_server.so`, and NDK `libmirrortap_opusdec.so` inside a `ForegroundService` (`dataSync`) with live DNS sync across Wi-Fi/cellular transitions, on-demand Whisper model downloads, and an embedded loopback-locked WebView.
 
@@ -103,20 +103,22 @@ make android-apk  # Builds arm64-v8a & x86_64 Go + NDK Whisper/Opus libs + Andro
   "sender_name": "Contact Name",
   "body_text": "Message text or media caption",
   "occurred_at": "2026-12-31T12:00:00Z",
-  "audio_url": "http://127.0.0.1:8787/media/med_abc123",
+  "is_voice": true,
+  "audio_base64": "T2dnUwACAAAAAAAA...",
   "audio_mime": "audio/ogg; codecs=opus",
   "attachments": [
     {
       "kind": "audio",
       "mime_type": "audio/ogg; codecs=opus",
-      "file_name": "audio_01.ogg",
+      "file_name": "voice.ogg",
       "size_bytes": 18432,
-      "duration_seconds": 12
+      "duration_seconds": 12,
+      "is_voice": true
     }
   ]
 }
 ```
-*(When `zero_media.enabled: true` or `--enable-audio-relay=false`, `audio_url` and `audio_mime` are omitted.)*
+*(Non-voice audio attachments like `.mp3` files and voice notes `> 5 MiB` are never downloaded and omit `audio_base64` / `audio_mime`. When `zero_media.enabled: true` or `send_voice_base64: false`, `audio_base64` and `audio_mime` are also omitted.)*
 
 ### Asynchronous Audio Transcription Event (`message.transcribed`)
 
@@ -204,9 +206,12 @@ def verify_mirrortap(raw_body: bytes, header_sig: str, secret: str) -> bool:
 | `MIRRORTAP_DATA_DIR` | Directory for SQLite sessions/cursors/outbox | `./data` |
 | `MIRRORTAP_WEBHOOK_URL` | Global destination webhook URL | *(empty)* |
 | `MIRRORTAP_WEBHOOK_SECRET` | Shared secret for HMAC-SHA256 & Bearer | *(empty)* |
-| `MIRRORTAP_DELIVERY_MODE` | `outbox` or `passthrough` | `outbox` |
-| `MIRRORTAP_ENABLE_AUDIO_RELAY` | Serve temporary audio at `/media/<id>` | `false` |
-| `MIRRORTAP_ZERO_MEDIA_OUTPUT` | Force zero media URLs/blobs in webhook JSON | `!enable_audio_relay` |
+| `MIRRORTAP_DELIVERY_MODE` | `passthrough` (RAM-only) or `outbox` | `passthrough` |
+| `MIRRORTAP_SEND_VOICE_BASE64` | Send native PTT voice notes inline in RAM via `audio_base64` | `true` |
+| `MIRRORTAP_VOICE_ONLY` | Restrict audio binary capture strictly to native PTT/voice notes | `true` |
+| `MIRRORTAP_MEDIA_MAX_MB` | Maximum voice-note byte cap in MiB | `5` |
+| `MIRRORTAP_ENABLE_AUDIO_RELAY` | Optional legacy temporary `/media/<id>` relay | `false` |
+| `MIRRORTAP_ZERO_MEDIA_OUTPUT` | Force zero media blobs/URLs in webhook JSON | `false` |
 | `MIRRORTAP_TRANSCRIPTION_ENABLED` | Enable audio speech-to-text | `false` |
 | `MIRRORTAP_TRANSCRIPTION_PROVIDER` | `whisper_local`, `openai_compatible`, or `command` | `whisper_local` |
 | `MIRRORTAP_WHISPER_MODEL_DIR` | Directory for on-demand downloaded GGML models | `<data_dir>/models` |

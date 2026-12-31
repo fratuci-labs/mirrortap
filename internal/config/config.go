@@ -84,14 +84,26 @@ func (d DeliveryConfig) ShouldDeleteOnDelivery() bool {
 	return d.DeleteOnDelivery == nil || *d.DeleteOnDelivery
 }
 
-// MediaConfig configures the optional local ephemeral audio relay.
+// MediaConfig configures in-RAM voice-note Base64 delivery and the optional local ephemeral audio relay.
 type MediaConfig struct {
 	EnableAudioRelay bool   `json:"enable_audio_relay" yaml:"enable_audio_relay"`
+	SendVoiceBase64  *bool  `json:"send_voice_base64,omitempty" yaml:"send_voice_base64,omitempty"`
+	VoiceOnly        *bool  `json:"voice_only,omitempty" yaml:"voice_only,omitempty"`
 	TTLSec           int    `json:"ttl_sec,omitempty" yaml:"ttl_sec,omitempty"`
 	MaxBytes         int64  `json:"max_bytes,omitempty" yaml:"max_bytes,omitempty"`
 	TempDir          string `json:"temp_dir,omitempty" yaml:"temp_dir,omitempty"`
 	BaseURL          string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
 	Token            string `json:"token,omitempty" yaml:"token,omitempty"`
+}
+
+// ShouldSendVoiceBase64 defaults to true (inline RAM-only Base64 delivery for voice notes).
+func (m MediaConfig) ShouldSendVoiceBase64() bool {
+	return m.SendVoiceBase64 == nil || *m.SendVoiceBase64
+}
+
+// ShouldVoiceOnly defaults to true (strictly native PTT / voice notes, skipping music/file attachments).
+func (m MediaConfig) ShouldVoiceOnly() bool {
+	return m.VoiceOnly == nil || *m.VoiceOnly
 }
 
 // EffectiveTTL returns the ephemeral audio relay TTL (default 10m).
@@ -102,10 +114,10 @@ func (m MediaConfig) EffectiveTTL() time.Duration {
 	return time.Duration(m.TTLSec) * time.Second
 }
 
-// EffectiveMaxBytes returns the per-audio byte cap (default 25 MiB).
+// EffectiveMaxBytes returns the per-audio byte cap (default 5 MiB, sufficient for >30m of Opus voice).
 func (m MediaConfig) EffectiveMaxBytes() int64 {
 	if m.MaxBytes <= 0 {
-		return 25 << 20
+		return 5 << 20
 	}
 	return m.MaxBytes
 }
@@ -338,7 +350,7 @@ func DefaultConfig() Config {
 			TimeoutSec:     15,
 		},
 		Delivery: DeliveryConfig{
-			Mode:             DeliveryModeOutbox,
+			Mode:             DeliveryModePassthrough,
 			DeleteOnDelivery: event.BoolPtr(true),
 			Workers:          4,
 			MaxAttempts:      12,
@@ -347,8 +359,10 @@ func DefaultConfig() Config {
 		},
 		Media: MediaConfig{
 			EnableAudioRelay: false,
+			SendVoiceBase64:  event.BoolPtr(true),
+			VoiceOnly:        event.BoolPtr(true),
 			TTLSec:           600,
-			MaxBytes:         25 << 20,
+			MaxBytes:         5 << 20,
 		},
 		ZeroMedia: ZeroMediaConfig{
 			StripAttachments: event.BoolPtr(true),
@@ -433,6 +447,12 @@ func (c *Config) ApplyEnv() {
 	}
 	if v, ok := envBool("MIRRORTAP_ENABLE_AUDIO_RELAY"); ok {
 		c.Media.EnableAudioRelay = v
+	}
+	if v, ok := envBool("MIRRORTAP_SEND_VOICE_BASE64"); ok {
+		c.Media.SendVoiceBase64 = event.BoolPtr(v)
+	}
+	if v, ok := envBool("MIRRORTAP_VOICE_ONLY"); ok {
+		c.Media.VoiceOnly = event.BoolPtr(v)
 	}
 	if v, ok := envInt("MIRRORTAP_MEDIA_TTL_SEC"); ok && v > 0 {
 		c.Media.TTLSec = v
@@ -551,7 +571,7 @@ func (c *Config) NormalizeAndValidate() error {
 	}
 	c.Delivery.Mode = strings.ToLower(strings.TrimSpace(c.Delivery.Mode))
 	if c.Delivery.Mode == "" {
-		c.Delivery.Mode = DeliveryModeOutbox
+		c.Delivery.Mode = DeliveryModePassthrough
 	}
 	if c.Delivery.Mode != DeliveryModeOutbox && c.Delivery.Mode != DeliveryModePassthrough {
 		return fmt.Errorf("config: invalid delivery.mode %q (expected %q or %q)", c.Delivery.Mode, DeliveryModeOutbox, DeliveryModePassthrough)
@@ -572,7 +592,7 @@ func (c *Config) NormalizeAndValidate() error {
 		c.Media.TTLSec = 600
 	}
 	if c.Media.MaxBytes <= 0 {
-		c.Media.MaxBytes = 25 << 20
+		c.Media.MaxBytes = 5 << 20
 	}
 	if strings.TrimSpace(c.Transcription.Provider) == "" {
 		c.Transcription.Provider = TranscribeProviderWhisperLocal
@@ -623,7 +643,7 @@ func (c Config) EffectiveWebhook(ch ChannelConfig) WebhookConfig {
 }
 
 // EffectiveZeroMedia resolves whether zero-media output applies to ch.
-// When ZeroMedia.Enabled is unset, zero-media defaults to !Media.EnableAudioRelay.
+// When ZeroMedia.Enabled is unset, zero-media is false whenever SendVoiceBase64 or EnableAudioRelay is active.
 func (c Config) EffectiveZeroMedia(ch ChannelConfig) (enabled bool, stripAttachments bool, placeholder bool) {
 	zm := c.ZeroMedia
 	if ch.ZeroMedia != nil {
@@ -640,7 +660,7 @@ func (c Config) EffectiveZeroMedia(ch ChannelConfig) (enabled bool, stripAttachm
 	if zm.Enabled != nil {
 		enabled = *zm.Enabled
 	} else {
-		enabled = !c.Media.EnableAudioRelay
+		enabled = !c.Media.EnableAudioRelay && !c.Media.ShouldSendVoiceBase64()
 	}
 	return enabled, zm.ShouldStripAttachments(), zm.PlaceholderOnEmptyBody
 }

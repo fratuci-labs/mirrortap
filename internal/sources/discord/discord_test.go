@@ -46,12 +46,14 @@ func TestDiscordGatewayAndAudioRelay(t *testing.T) {
 		}
 		// 3. Send READY
 		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"op":0,"s":1,"t":"READY","d":{"session_id":"sess_xyz","user":{"id":"999","username":"tapbot"}}}`))
-		// 4. Send MESSAGE_CREATE with audio attachment
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{"id":"m10","channel_id":"c50","guild_id":"g1","content":"oi","timestamp":"2026-12-31T12:00:00Z","author":{"id":"123","username":"alice"},"attachments":[{"id":"a1","filename":"voice.ogg","content_type":"audio/ogg","size":11,"url":"`+audioSrv.URL+`","duration_secs":5}]}}`))
+		// 4. Send MESSAGE_CREATE with native voice message (flags=8192)
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{"id":"m10","channel_id":"c50","guild_id":"g1","content":"oi","flags":8192,"timestamp":"2026-12-31T12:00:00Z","author":{"id":"123","username":"alice"},"attachments":[{"id":"a1","filename":"voice-message.ogg","content_type":"audio/ogg","size":11,"url":"`+audioSrv.URL+`","duration_secs":5,"waveform":"AAECAw=="}]}}`))
+		// 4b. Send MESSAGE_CREATE with plain MP3 file (no voice flag/waveform) -> must NOT download binary
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"op":0,"s":3,"t":"MESSAGE_CREATE","d":{"id":"m11","channel_id":"c50","guild_id":"g1","content":"song","timestamp":"2026-12-31T12:00:30Z","author":{"id":"123","username":"alice"},"attachments":[{"id":"a2","filename":"song.mp3","content_type":"audio/mpeg","size":11,"url":"`+audioSrv.URL+`"}]}}`))
 		// 5. Send MESSAGE_UPDATE
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"op":0,"s":3,"t":"MESSAGE_UPDATE","d":{"id":"m10","channel_id":"c50","guild_id":"g1","content":"oi editado","edited_timestamp":"2026-12-31T12:01:00Z","author":{"id":"123","username":"alice"}}}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"op":0,"s":4,"t":"MESSAGE_UPDATE","d":{"id":"m10","channel_id":"c50","guild_id":"g1","content":"oi editado","edited_timestamp":"2026-12-31T12:01:00Z","author":{"id":"123","username":"alice"}}}`))
 		// 6. Send MESSAGE_DELETE
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"op":0,"s":4,"t":"MESSAGE_DELETE","d":{"id":"m10","channel_id":"c50","guild_id":"g1"}}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"op":0,"s":5,"t":"MESSAGE_DELETE","d":{"id":"m10","channel_id":"c50","guild_id":"g1"}}`))
 
 		<-ctx.Done()
 	}))
@@ -82,7 +84,7 @@ func TestDiscordGatewayAndAudioRelay(t *testing.T) {
 
 	var mu sync.Mutex
 	var got []event.IncomingEvent
-	doneCh := make(chan struct{}, 3)
+	doneCh := make(chan struct{}, 4)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -97,7 +99,7 @@ func TestDiscordGatewayAndAudioRelay(t *testing.T) {
 	}
 	defer src.Stop(context.Background())
 
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 4; i++ {
 		select {
 		case <-doneCh:
 		case <-time.After(3 * time.Second):
@@ -107,17 +109,20 @@ func TestDiscordGatewayAndAudioRelay(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if got[0].Event.EventType != event.EventMessageCreated || got[0].Audio == nil || string(got[0].Audio.Data) != "DISCORD-OGG" {
-		t.Fatalf("unexpected create+audio event: %+v", got[0])
+	if got[0].Event.EventType != event.EventMessageCreated || !got[0].Event.IsVoice || got[0].Audio == nil || !got[0].Audio.IsVoice || string(got[0].Audio.Data) != "DISCORD-OGG" {
+		t.Fatalf("unexpected create+voice audio event: %+v", got[0])
 	}
-	if got[1].Event.EventType != event.EventMessageEdited || got[1].Event.TargetMessageID != "c50:m10" {
-		t.Fatalf("unexpected edit event: %+v", got[1])
+	if got[1].Event.IsVoice || got[1].Audio != nil || len(got[1].Event.Attachments) != 1 {
+		t.Fatalf("expected plain song.mp3 NOT downloaded in VoiceOnly mode, got %+v", got[1])
 	}
-	if got[2].Event.EventType != event.EventMessageDeleted || got[2].Event.TargetMessageID != "c50:m10" {
-		t.Fatalf("unexpected delete event: %+v", got[2])
+	if got[2].Event.EventType != event.EventMessageEdited || got[2].Event.TargetMessageID != "c50:m10" {
+		t.Fatalf("unexpected edit event: %+v", got[2])
 	}
-	if cur, _ := st.GetCursor("ch_dc", "discord:gw_seq"); cur != "4" {
-		t.Fatalf("expected persisted gw_seq=4, got %q", cur)
+	if got[3].Event.EventType != event.EventMessageDeleted || got[3].Event.TargetMessageID != "c50:m10" {
+		t.Fatalf("unexpected delete event: %+v", got[3])
+	}
+	if cur, _ := st.GetCursor("ch_dc", "discord:gw_seq"); cur != "5" {
+		t.Fatalf("expected persisted gw_seq=5, got %q", cur)
 	}
 	if sid, _ := st.GetCursor("ch_dc", "discord:gw_session_id"); sid != "sess_xyz" {
 		t.Fatalf("expected persisted session_id=sess_xyz, got %q", sid)

@@ -91,7 +91,11 @@ func TestPassthroughModeZeroDisk(t *testing.T) {
 	var hits atomic.Int32
 	doneCh := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
+		n := hits.Add(1)
+		if n == 1 {
+			http.Error(w, "transient 503", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		select {
 		case doneCh <- struct{}{}:
@@ -100,11 +104,19 @@ func TestPassthroughModeZeroDisk(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	disp := NewDispatcher(nil, webhook.NewClient("test"), config.DeliveryConfig{
-		Mode: config.DeliveryModePassthrough,
-	}, func(string) config.WebhookConfig {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "passthrough.sqlite"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer st.Close()
+
+	// Empty Mode must default to passthrough and never insert rows into SQLite outbox_events.
+	disp := NewDispatcher(st.DB(), webhook.NewClient("test"), config.DeliveryConfig{}, func(string) config.WebhookConfig {
 		return config.WebhookConfig{URL: srv.URL}
 	})
+	if disp.Stats().Mode != config.DeliveryModePassthrough {
+		t.Fatalf("expected default dispatcher mode=%q, got %q", config.DeliveryModePassthrough, disp.Stats().Mode)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	disp.Start(ctx)
@@ -123,10 +135,18 @@ func TestPassthroughModeZeroDisk(t *testing.T) {
 	}
 	select {
 	case <-doneCh:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timeout waiting for passthrough webhook delivery")
+	case <-time.After(4 * time.Second):
+		t.Fatal("timeout waiting for passthrough RAM retry webhook delivery")
 	}
-	if hits.Load() != 1 {
-		t.Fatalf("expected 1 hit, got %d", hits.Load())
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 hits (1 transient 503 + 1 success in RAM), got %d", hits.Load())
+	}
+
+	var count int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM outbox_events`).Scan(&count); err != nil {
+		t.Fatalf("count outbox_events: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("expected 0 rows persisted in SQLite outbox_events during passthrough, got %d", count)
 	}
 }

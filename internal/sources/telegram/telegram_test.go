@@ -157,3 +157,103 @@ func TestTelegramOfflineCatchUpPtsAndGroupDiscovery(t *testing.T) {
 		t.Fatalf("expected persisted pts=115, got %d", pts)
 	}
 }
+
+func TestTelegramVoiceOnlySkipsMusicAndOversized(t *testing.T) {
+	src, err := NewUserbot(config.ChannelConfig{
+		ID:      "ch_tg_voice",
+		Driver:  config.DriverTelegram,
+		Enabled: true,
+	}, UserbotOptions{
+		NeedAudio:     func() bool { return true },
+		VoiceOnly:     func() bool { return true },
+		AudioMaxBytes: func() int64 { return 5 << 20 },
+	})
+	if err != nil {
+		t.Fatalf("NewUserbot: %v", err)
+	}
+
+	dlCalls := 0
+	src.mediaDownloader = func(_ context.Context, _ tg.InputFileLocationClass) ([]byte, error) {
+		dlCalls++
+		return []byte("TG-VOICE-OGG"), nil
+	}
+
+	var got []event.IncomingEvent
+	src.emit = func(_ context.Context, inc event.IncomingEvent) error {
+		got = append(got, inc)
+		return nil
+	}
+
+	ent := tg.Entities{Users: map[int64]*tg.User{777: {ID: 777, FirstName: "Carol"}}}
+
+	// 1. Native Telegram voice note (Voice=true, <= 5 MiB) -> downloads bytes
+	src.handleMTProtoMessage(context.Background(), ent, &tg.Message{
+		ID:     1,
+		PeerID: &tg.PeerUser{UserID: 777},
+		Date:   1767182400,
+		Media: &tg.MessageMediaDocument{
+			Voice: true,
+			Document: &tg.Document{
+				ID:       901,
+				MimeType: "audio/ogg",
+				Size:     12000,
+				Attributes: []tg.DocumentAttributeClass{
+					&tg.DocumentAttributeAudio{Voice: true, Duration: 6},
+				},
+			},
+		},
+	}, event.EventMessageCreated, false)
+
+	// 2. Attached music MP3 (Voice=false) -> must NOT download binary!
+	src.handleMTProtoMessage(context.Background(), ent, &tg.Message{
+		ID:     2,
+		PeerID: &tg.PeerUser{UserID: 777},
+		Date:   1767182405,
+		Media: &tg.MessageMediaDocument{
+			Voice: false,
+			Document: &tg.Document{
+				ID:       902,
+				MimeType: "audio/mpeg",
+				Size:     200000,
+				Attributes: []tg.DocumentAttributeClass{
+					&tg.DocumentAttributeFilename{FileName: "music.mp3"},
+					&tg.DocumentAttributeAudio{Voice: false, Duration: 180},
+				},
+			},
+		},
+	}, event.EventMessageCreated, false)
+
+	// 3. Oversized voice note (> 5 MiB) -> must NOT download binary, keeps attachments[]!
+	src.handleMTProtoMessage(context.Background(), ent, &tg.Message{
+		ID:     3,
+		PeerID: &tg.PeerUser{UserID: 777},
+		Date:   1767182410,
+		Media: &tg.MessageMediaDocument{
+			Voice: true,
+			Document: &tg.Document{
+				ID:       903,
+				MimeType: "audio/ogg",
+				Size:     6 << 20,
+				Attributes: []tg.DocumentAttributeClass{
+					&tg.DocumentAttributeAudio{Voice: true, Duration: 2400},
+				},
+			},
+		},
+	}, event.EventMessageCreated, false)
+
+	if len(got) != 3 {
+		t.Fatalf("expected 3 events emitted, got %d", len(got))
+	}
+	if dlCalls != 1 {
+		t.Fatalf("expected downloader called strictly once (only for valid voice note), got %d", dlCalls)
+	}
+	if !got[0].Event.IsVoice || got[0].Audio == nil || !got[0].Audio.IsVoice || string(got[0].Audio.Data) != "TG-VOICE-OGG" {
+		t.Fatalf("expected event #1 with voice audio bytes, got %+v", got[0])
+	}
+	if got[1].Event.IsVoice || got[1].Audio != nil || len(got[1].Event.Attachments) != 1 {
+		t.Fatalf("expected event #2 (music.mp3) without binary audio, got %+v", got[1])
+	}
+	if !got[2].Event.IsVoice || got[2].Audio != nil || len(got[2].Event.Attachments) != 1 {
+		t.Fatalf("expected event #3 (>5 MiB voice) without binary audio but preserving attachments, got %+v", got[2])
+	}
+}

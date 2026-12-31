@@ -198,8 +198,8 @@ func TestIMAPReadOnlyExamineSentDiscoveryAndHistorySyncProtection(t *testing.T) 
 		t.Fatalf("expected 2 new messages (inbound + outbound), got acc=%d emitted=%d", acc, len(emitted))
 	}
 
-	if emitted[0].Event.Direction != event.DirectionInbound || emitted[0].Audio == nil || string(emitted[0].Audio.Data) != "OggS" {
-		t.Fatalf("expected inbound email with decoded audio attachment, got %+v", emitted[0])
+	if emitted[0].Event.Direction != event.DirectionInbound || emitted[0].Audio != nil || len(emitted[0].Event.Attachments) != 1 || emitted[0].Event.Attachments[0].FileName != "note.ogg" {
+		t.Fatalf("expected inbound email with lightweight attachment metadata and zero binary audio download when VoiceOnly=true, got %+v", emitted[0])
 	}
 	if emitted[1].Event.Direction != event.DirectionOutbound || emitted[1].Event.BodyText != "Recebido!" {
 		t.Fatalf("expected outbound email from RFC 6154 \\Sent folder, got %+v", emitted[1])

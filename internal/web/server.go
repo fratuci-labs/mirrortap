@@ -218,7 +218,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := s.manager.UpdateGlobalSettings(req.Webhook, req.ZeroMedia, req.Transcription, req.Redaction, req.Delivery); err != nil {
+		if err := s.manager.UpdateGlobalSettings(req.Webhook, req.ZeroMedia, req.Transcription, req.Redaction, req.Delivery, req.Media); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}

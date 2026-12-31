@@ -54,6 +54,7 @@ type BuildDeps struct {
 	DataDir       string
 	Store         *storage.Store
 	NeedAudio     func(channelID string) bool
+	VoiceOnly     func(channelID string) bool
 	AudioMaxBytes func(channelID string) int64
 }
 

@@ -28,6 +28,7 @@ import (
 type UserbotOptions struct {
 	Store         *storage.Store
 	NeedAudio     func() bool
+	VoiceOnly     func() bool
 	AudioMaxBytes func() int64
 }
 
@@ -117,12 +118,14 @@ func (s *sqliteSessionStorage) StoreSession(ctx context.Context, data []byte) er
 // UserbotSource implements a strictly read-only Telegram MTProto userbot via gotd/td (CGO_ENABLED=0).
 // It NEVER calls MessagesSendMessage, MessagesReadHistory, ChannelsReadHistory, or AccountUpdateStatus.
 type UserbotSource struct {
-	mu            sync.RWMutex
-	cfg           config.ChannelConfig
-	store         *storage.Store
-	needAudio     func() bool
-	audioMaxBytes func() int64
-	emit          event.EventSink
+	mu              sync.RWMutex
+	cfg             config.ChannelConfig
+	store           *storage.Store
+	needAudio       func() bool
+	voiceOnly       func() bool
+	audioMaxBytes   func() int64
+	mediaDownloader func(ctx context.Context, loc tg.InputFileLocationClass) ([]byte, error)
+	emit            event.EventSink
 
 	status       event.SourceStatus
 	running      bool
@@ -156,6 +159,7 @@ func NewUserbot(cfg config.ChannelConfig, opts UserbotOptions) (*UserbotSource, 
 		cfg:           cfg,
 		store:         opts.Store,
 		needAudio:     opts.NeedAudio,
+		voiceOnly:     opts.VoiceOnly,
 		audioMaxBytes: opts.AudioMaxBytes,
 		users:         make(map[int64]cachedUser),
 		groups:        make(map[string]string),
@@ -1225,9 +1229,17 @@ func (s *UserbotSource) handleMTProtoMessage(ctx context.Context, e tg.Entities,
 		return
 	}
 
-	atts, audioLoc := extractMTProtoMedia(msg.Media)
+	voiceOnly := s.isVoiceOnly()
+	atts, audioLoc := extractMTProtoMedia(msg.Media, voiceOnly)
 	if strings.TrimSpace(msg.Message) == "" && len(atts) == 0 {
 		return
+	}
+	hasVoice := false
+	for _, a := range atts {
+		if a.IsVoice {
+			hasVoice = true
+			break
+		}
 	}
 
 	var senderUserID int64
@@ -1290,12 +1302,17 @@ func (s *UserbotSource) handleMTProtoMessage(ctx context.Context, e tg.Entities,
 		SenderName:      senderName,
 		BodyText:        msg.Message,
 		OccurredAt:      event.FormatTimestamp(occ),
+		IsVoice:         hasVoice,
 		Attachments:     atts,
 	}
 
+	s.mu.RLock()
+	dlFn := s.mediaDownloader
+	s.mu.RUnlock()
+
 	var audio *event.AudioPayload
-	if audioLoc != nil && api != nil && evType == event.EventMessageCreated && s.needAudio != nil && s.needAudio() {
-		maxB := int64(25 << 20)
+	if audioLoc != nil && (dlFn != nil || api != nil) && evType == event.EventMessageCreated && s.needAudio != nil && s.needAudio() {
+		maxB := int64(5 << 20)
 		if s.audioMaxBytes != nil {
 			if m := s.audioMaxBytes(); m > 0 {
 				maxB = m
@@ -1308,17 +1325,31 @@ func (s *UserbotSource) handleMTProtoMessage(ctx context.Context, e tg.Entities,
 				break
 			}
 		}
-		if audioAtt.SizeBytes <= maxB {
+		if (!voiceOnly || audioAtt.IsVoice) && audioAtt.SizeBytes <= maxB {
 			dlCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			var buf bytes.Buffer
-			_, dlErr := downloader.NewDownloader().Download(api, audioLoc).Stream(dlCtx, &buf)
+			var data []byte
+			var dlErr error
+			if dlFn != nil {
+				data, dlErr = dlFn(dlCtx, audioLoc)
+			} else {
+				var buf bytes.Buffer
+				_, dlErr = downloader.NewDownloader().Download(api, audioLoc).Stream(dlCtx, &buf)
+				if dlErr == nil {
+					data = buf.Bytes()
+				}
+			}
 			cancel()
-			if dlErr == nil && buf.Len() > 0 && int64(buf.Len()) <= maxB {
+			if dlErr == nil && len(data) > 0 && int64(len(data)) <= maxB {
 				audio = &event.AudioPayload{
-					Data:            buf.Bytes(),
+					Data:            data,
 					MimeType:        audioAtt.MimeType,
 					FileName:        audioAtt.FileName,
 					DurationSeconds: audioAtt.DurationSeconds,
+					IsVoice:         audioAtt.IsVoice,
+				}
+			} else {
+				for i := range data {
+					data[i] = 0
 				}
 			}
 		}
@@ -1397,7 +1428,14 @@ func (s *UserbotSource) handleDeletedMessages(ctx context.Context, e tg.Entities
 	}
 }
 
-func extractMTProtoMedia(media tg.MessageMediaClass) ([]event.Attachment, tg.InputFileLocationClass) {
+func (s *UserbotSource) isVoiceOnly() bool {
+	if s.voiceOnly == nil {
+		return true
+	}
+	return s.voiceOnly()
+}
+
+func extractMTProtoMedia(media tg.MessageMediaClass, voiceOnly bool) ([]event.Attachment, tg.InputFileLocationClass) {
 	if media == nil {
 		return nil, nil
 	}
@@ -1454,9 +1492,10 @@ func extractMTProtoMedia(media tg.MessageMediaClass) ([]event.Attachment, tg.Inp
 			FileName:        fileName,
 			SizeBytes:       doc.Size,
 			DurationSeconds: duration,
+			IsVoice:         isVoice,
 		}
 		var loc tg.InputFileLocationClass
-		if kind == "audio" {
+		if kind == "audio" && (!voiceOnly || isVoice) {
 			loc = &tg.InputDocumentFileLocation{
 				ID:            doc.ID,
 				AccessHash:    doc.AccessHash,

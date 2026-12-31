@@ -59,6 +59,29 @@ channels:
 	}
 }
 
+func TestDefaultConfigZeroDiskAndVoiceBase64(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Delivery.Mode != DeliveryModePassthrough {
+		t.Fatalf("expected default delivery.mode=%q, got %q", DeliveryModePassthrough, cfg.Delivery.Mode)
+	}
+	if !cfg.Media.ShouldSendVoiceBase64() {
+		t.Fatal("expected default send_voice_base64=true")
+	}
+	if !cfg.Media.ShouldVoiceOnly() {
+		t.Fatal("expected default voice_only=true")
+	}
+	if cfg.Media.EffectiveMaxBytes() != 5<<20 {
+		t.Fatalf("expected default max_bytes=5 MiB, got %d", cfg.Media.EffectiveMaxBytes())
+	}
+	if cfg.Media.EnableAudioRelay {
+		t.Fatal("expected default enable_audio_relay=false")
+	}
+	zm, _, _ := cfg.EffectiveZeroMedia(ChannelConfig{ID: "ch1", Driver: DriverWhatsApp})
+	if zm {
+		t.Fatal("expected EffectiveZeroMedia=false by default while send_voice_base64=true")
+	}
+}
+
 func TestLoopbackEnforcement(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Listen = "0.0.0.0:8787"

@@ -177,10 +177,13 @@
         <h3>Persistência de Entrega</h3>
         <label>Modo</label>
         <select id="delMode">
+          <option value="passthrough">Passthrough 100% RAM (Padrão — zero mensagens em disco)</option>
           <option value="outbox">Outbox SQLite Efêmero (resiliente, apaga após HTTP 2xx)</option>
-          <option value="passthrough">Passthrough 100% RAM (zero conteúdo de mensagem em disco)</option>
         </select>
         <label class="check"><input type="checkbox" id="delDeleteOn2xx" checked> Apagar da tabela outbox imediatamente após HTTP 2xx</label>
+
+        <h3>Áudio de Notas de Voz (RAM)</h3>
+        <label class="check"><input type="checkbox" id="medVoiceBase64" checked> Enviar Notas de Voz em Base64 (somente voz, em RAM, máx. 5 MiB, zero disco)</label>
 
         <div class="row" style="margin-top:10px">
           <button class="btn" onclick="saveSettings()">Salvar Configurações de Saída</button>
@@ -668,8 +671,11 @@ async function loadSettings() {
     document.getElementById('whBearer').checked = s.webhook.send_bearer_auth !== false;
   }
   if (s.delivery) {
-    document.getElementById('delMode').value = s.delivery.mode || 'outbox';
+    document.getElementById('delMode').value = s.delivery.mode || 'passthrough';
     document.getElementById('delDeleteOn2xx').checked = s.delivery.delete_on_delivery !== false;
+  }
+  if (s.media) {
+    document.getElementById('medVoiceBase64').checked = s.media.send_voice_base64 !== false;
   }
   if (s.zero_media) {
     document.getElementById('zmEnabled').checked = s.zero_media.enabled === true;
@@ -704,6 +710,10 @@ async function saveSettings() {
     delivery: {
       mode: document.getElementById('delMode').value,
       delete_on_delivery: document.getElementById('delDeleteOn2xx').checked,
+    },
+    media: {
+      send_voice_base64: document.getElementById('medVoiceBase64').checked,
+      voice_only: true,
     },
     zero_media: {
       enabled: document.getElementById('zmEnabled').checked,

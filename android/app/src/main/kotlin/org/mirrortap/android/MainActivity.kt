@@ -90,7 +90,6 @@ private fun MirrorTapApp() {
     // Open directly on "Painel Local" (tab 0 = Entrada / Saída) so channels, webhook & Whisper are front and center.
     var selectedTab by remember { mutableIntStateOf(0) }
     var startOnBoot by remember { mutableStateOf(ServiceStateStore.isStartOnBootEnabled(context)) }
-    var audioRelay by remember { mutableStateOf(ServiceStateStore.isAudioRelayEnabled(context)) }
 
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -201,17 +200,12 @@ private fun MirrorTapApp() {
                 ServiceControlTab(
                     state = state,
                     startOnBoot = startOnBoot,
-                    audioRelay = audioRelay,
                     onStart = { startGatewayWithPermission() },
                     onStop = { MirrorTapService.stop(context) },
                     onOpenPanel = { selectedTab = 0 },
                     onToggleBoot = { checked ->
                         startOnBoot = checked
                         ServiceStateStore.setStartOnBootEnabled(context, checked)
-                    },
-                    onToggleAudioRelay = { checked ->
-                        audioRelay = checked
-                        ServiceStateStore.setAudioRelayEnabled(context, checked)
                     },
                     onBatterySettings = {
                         val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
@@ -228,12 +222,10 @@ private fun MirrorTapApp() {
 private fun ServiceControlTab(
     state: GatewayUiState,
     startOnBoot: Boolean,
-    audioRelay: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onOpenPanel: () -> Unit,
     onToggleBoot: (Boolean) -> Unit,
-    onToggleAudioRelay: (Boolean) -> Unit,
     onBatterySettings: () -> Unit,
     onClearLogs: () -> Unit,
 ) {
@@ -295,14 +287,6 @@ private fun ServiceControlTab(
                 ) {
                     Text("Iniciar automaticamente no boot", color = Color(0xFFE6EDF3), fontSize = 13.sp)
                     Switch(checked = startOnBoot, onCheckedChange = onToggleBoot)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Habilitar Audio Relay (/media)", color = Color(0xFFE6EDF3), fontSize = 13.sp)
-                    Switch(checked = audioRelay, onCheckedChange = onToggleAudioRelay)
                 }
                 OutlinedButton(onClick = onBatterySettings, modifier = Modifier.fillMaxWidth()) {
                     Text("Otimização de Bateria (Evitar Doze)")

@@ -173,4 +173,22 @@ func TestServerLoopbackGuardAndEndpoints(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 selecting non-downloaded model, got %d %s", rec.Code, rec.Body.String())
 	}
+
+	// 9. PUT /api/settings updates media.send_voice_base64 in real time and persists to SQLite
+	if !mgr.ConfigSnapshot().Media.ShouldSendVoiceBase64() {
+		t.Fatal("expected send_voice_base64=true initially")
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"media":{"send_voice_base64":false,"voice_only":true}}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings media failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if mgr.ConfigSnapshot().Media.ShouldSendVoiceBase64() {
+		t.Fatal("expected send_voice_base64=false applied immediately in manager")
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"send_voice_base64":false`) {
+		t.Fatalf("expected GET /api/settings to report send_voice_base64:false, got %d %s", rec.Code, rec.Body.String())
+	}
 }

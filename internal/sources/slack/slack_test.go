@@ -33,7 +33,7 @@ func TestSlackSocketModeAndAudioDownload(t *testing.T) {
 		ctx := r.Context()
 
 		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello"}`))
-		// Message created with audio file
+		// Message created with native Slack voice clip (subtype="slack_audio")
 		_ = conn.Write(ctx, websocket.MessageText, []byte(`{
 			"envelope_id":"env_1",
 			"type":"events_api",
@@ -41,7 +41,7 @@ func TestSlackSocketModeAndAudioDownload(t *testing.T) {
 				"type":"event_callback",
 				"event":{
 					"type":"message","channel":"C123","channel_type":"channel","user":"U1","text":"audio clip","ts":"1767182400.000100",
-					"files":[{"id":"F1","name":"clip.mp3","mimetype":"audio/mpeg","size":9,"url_private_download":"`+apiSrv.URL+`/files/clip.mp3"}]
+					"files":[{"id":"F1","name":"audio_message.webm","subtype":"slack_audio","mimetype":"audio/webm","size":9,"duration_ms":4000,"url_private_download":"`+apiSrv.URL+`/files/voice.webm"}]
 				}
 			}
 		}`))
@@ -86,12 +86,12 @@ func TestSlackSocketModeAndAudioDownload(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"ok":true,"url":"` + wsURL + `"}`))
-		case "/files/clip.mp3":
+		case "/files/voice.webm":
 			if r.Header.Get("Authorization") != "Bearer xoxb-test" {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte("MP3-AUDIO"))
+			_, _ = w.Write([]byte("WEBM-VOX!"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -155,8 +155,8 @@ func TestSlackSocketModeAndAudioDownload(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if got[0].Event.EventType != event.EventMessageCreated || got[0].Audio == nil || string(got[0].Audio.Data) != "MP3-AUDIO" {
-		t.Fatalf("expected create + downloaded mp3 audio, got %+v", got[0])
+	if got[0].Event.EventType != event.EventMessageCreated || !got[0].Event.IsVoice || got[0].Audio == nil || !got[0].Audio.IsVoice || string(got[0].Audio.Data) != "WEBM-VOX!" {
+		t.Fatalf("expected create + downloaded native slack voice clip, got %+v", got[0])
 	}
 	if got[1].Event.EventType != event.EventMessageEdited || got[1].Event.TargetMessageID != "C123:1767182400.000100" {
 		t.Fatalf("expected edited event targeting original ts, got %+v", got[1])

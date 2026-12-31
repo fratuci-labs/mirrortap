@@ -38,6 +38,7 @@ func initReadOnlyDeviceProps() {
 type Options struct {
 	SessionDBPath string
 	NeedAudio     func() bool
+	VoiceOnly     func() bool
 	AudioMaxBytes func() int64
 }
 
@@ -48,6 +49,7 @@ type Source struct {
 	cfg           config.ChannelConfig
 	sessionDBPath string
 	needAudio     func() bool
+	voiceOnly     func() bool
 	audioMaxBytes func() int64
 	emit          event.EventSink
 
@@ -81,6 +83,7 @@ func New(cfg config.ChannelConfig, opts Options) (*Source, error) {
 		cfg:            cfg,
 		sessionDBPath:  strings.TrimSpace(opts.SessionDBPath),
 		needAudio:      opts.NeedAudio,
+		voiceOnly:      opts.VoiceOnly,
 		audioMaxBytes:  opts.AudioMaxBytes,
 		groupNames:     make(map[string]string),
 		groupInfoTried: make(map[string]bool),
@@ -943,6 +946,13 @@ func (s *Source) resolveGroupTitle(ctx context.Context, cli *whatsmeow.Client, c
 	return ""
 }
 
+func (s *Source) isVoiceOnly() bool {
+	if s.voiceOnly == nil {
+		return true
+	}
+	return s.voiceOnly()
+}
+
 func (s *Source) maybeDownloadAudio(ctx context.Context, cli *whatsmeow.Client, rawMsg *waE2E.Message, ev event.Event, isHistorySync bool) *event.AudioPayload {
 	if rawMsg == nil || ev.EventType != event.EventMessageCreated || !ev.HasAudio() {
 		return nil
@@ -958,13 +968,23 @@ func (s *Source) maybeDownloadAudio(ctx context.Context, cli *whatsmeow.Client, 
 	}
 
 	var audioAtt event.Attachment
+	foundAudio := false
 	for _, a := range ev.Attachments {
 		if a.Kind == "audio" || strings.HasPrefix(strings.ToLower(a.MimeType), "audio/") {
 			audioAtt = a
+			foundAudio = true
 			break
 		}
 	}
-	maxBytes := int64(25 << 20)
+	if !foundAudio {
+		return nil
+	}
+	// Strictly restrict binary download to native PTT voice notes when VoiceOnly is enabled.
+	if s.isVoiceOnly() && !audioAtt.IsVoice {
+		return nil
+	}
+
+	maxBytes := int64(5 << 20)
 	if s.audioMaxBytes != nil {
 		if m := s.audioMaxBytes(); m > 0 {
 			maxBytes = m
@@ -993,6 +1013,9 @@ func (s *Source) maybeDownloadAudio(ctx context.Context, cli *whatsmeow.Client, 
 		return nil
 	}
 	if err != nil || len(data) == 0 || int64(len(data)) > maxBytes {
+		for i := range data {
+			data[i] = 0
+		}
 		return nil
 	}
 
@@ -1002,13 +1025,14 @@ func (s *Source) maybeDownloadAudio(ctx context.Context, cli *whatsmeow.Client, 
 	}
 	fileName := audioAtt.FileName
 	if fileName == "" {
-		fileName = "audio.ogg"
+		fileName = "voice.ogg"
 	}
 	return &event.AudioPayload{
 		Data:            data,
 		MimeType:        mime,
 		FileName:        fileName,
 		DurationSeconds: audioAtt.DurationSeconds,
+		IsVoice:         audioAtt.IsVoice,
 	}
 }
 

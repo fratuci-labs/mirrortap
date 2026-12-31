@@ -23,6 +23,7 @@ import (
 type Options struct {
 	Cursors       storage.CursorStore
 	NeedAudio     func() bool
+	VoiceOnly     func() bool
 	AudioMaxBytes func() int64
 }
 
@@ -33,6 +34,7 @@ type Source struct {
 	cfg           config.ChannelConfig
 	cursors       storage.CursorStore
 	needAudio     func() bool
+	voiceOnly     func() bool
 	audioMaxBytes func() int64
 	emit          event.EventSink
 	httpClient    *http.Client
@@ -53,6 +55,7 @@ func New(cfg config.ChannelConfig, opts Options) (*Source, error) {
 		cfg:           cfg,
 		cursors:       opts.Cursors,
 		needAudio:     opts.NeedAudio,
+		voiceOnly:     opts.VoiceOnly,
 		audioMaxBytes: opts.AudioMaxBytes,
 		httpClient:    &http.Client{Timeout: 20 * time.Second},
 		status: event.SourceStatus{
@@ -176,8 +179,10 @@ func (s *Source) UpdateConfig(cfg config.ChannelConfig) error {
 type slackFile struct {
 	ID                 string `json:"id"`
 	Name               string `json:"name"`
+	Subtype            string `json:"subtype,omitempty"`
 	Mimetype           string `json:"mimetype"`
 	Size               int64  `json:"size"`
+	DurationMS         int    `json:"duration_ms,omitempty"`
 	URLPrivateDownload string `json:"url_private_download"`
 	URLPrivate         string `json:"url_private"`
 }
@@ -362,30 +367,49 @@ func (s *Source) ingestCallback(ctx context.Context, cb slackEventCallback) (boo
 		targetID = ch + ":" + cb.Event.DeletedTS
 	}
 
+	voiceOnly := s.isVoiceOnly()
+	maxB := s.effectiveAudioMaxBytes()
+
 	var atts []event.Attachment
 	var audioURL string
 	var audioAtt event.Attachment
+	hasVoice := false
 	for _, f := range files {
 		mt := strings.TrimSpace(f.Mimetype)
 		if mt == "" {
 			mt = "application/octet-stream"
 		}
 		kind := classifyMime(mt)
+		lowName := strings.ToLower(strings.TrimSpace(f.Name))
+		isVoice := kind == "audio" && (strings.EqualFold(strings.TrimSpace(f.Subtype), "slack_audio") ||
+			strings.HasPrefix(lowName, "audio_message") ||
+			strings.HasPrefix(lowName, "voice_message"))
+		if isVoice {
+			hasVoice = true
+		}
+		durSec := 0
+		if f.DurationMS > 0 {
+			durSec = f.DurationMS / 1000
+		}
 		att := event.Attachment{
-			Kind:      kind,
-			MimeType:  mt,
-			FileName:  f.Name,
-			SizeBytes: f.Size,
+			Kind:            kind,
+			MimeType:        mt,
+			FileName:        f.Name,
+			SizeBytes:       f.Size,
+			DurationSeconds: durSec,
+			IsVoice:         isVoice,
 		}
 		atts = append(atts, att)
 		if kind == "audio" && audioURL == "" {
-			dl := strings.TrimSpace(f.URLPrivateDownload)
-			if dl == "" {
-				dl = strings.TrimSpace(f.URLPrivate)
-			}
-			if dl != "" {
-				audioURL = dl
-				audioAtt = att
+			if (!voiceOnly || isVoice) && (f.Size <= 0 || f.Size <= maxB) {
+				dl := strings.TrimSpace(f.URLPrivateDownload)
+				if dl == "" {
+					dl = strings.TrimSpace(f.URLPrivate)
+				}
+				if dl != "" {
+					audioURL = dl
+					audioAtt = att
+				}
 			}
 		}
 	}
@@ -412,6 +436,7 @@ func (s *Source) ingestCallback(ctx context.Context, cb slackEventCallback) (boo
 		SenderName:      "",
 		BodyText:        body,
 		OccurredAt:      event.FormatTimestamp(parseSlackTS(msgTS)),
+		IsVoice:         hasVoice,
 		Attachments:     atts,
 	}
 
@@ -419,9 +444,11 @@ func (s *Source) ingestCallback(ctx context.Context, cb slackEventCallback) (boo
 	if audioURL != "" && evType == event.EventMessageCreated && s.needAudio != nil && s.needAudio() {
 		if data, dlErr := s.downloadAudio(ctx, cfg, audioURL); dlErr == nil && len(data) > 0 {
 			audio = &event.AudioPayload{
-				Data:     data,
-				MimeType: audioAtt.MimeType,
-				FileName: audioAtt.FileName,
+				Data:            data,
+				MimeType:        audioAtt.MimeType,
+				FileName:        audioAtt.FileName,
+				DurationSeconds: audioAtt.DurationSeconds,
+				IsVoice:         audioAtt.IsVoice,
 			}
 		}
 	}
@@ -435,13 +462,24 @@ func (s *Source) ingestCallback(ctx context.Context, cb slackEventCallback) (boo
 	return true, nil
 }
 
-func (s *Source) downloadAudio(ctx context.Context, cfg config.ChannelConfig, rawURL string) ([]byte, error) {
-	maxB := int64(25 << 20)
+func (s *Source) isVoiceOnly() bool {
+	if s.voiceOnly == nil {
+		return true
+	}
+	return s.voiceOnly()
+}
+
+func (s *Source) effectiveAudioMaxBytes() int64 {
 	if s.audioMaxBytes != nil {
 		if m := s.audioMaxBytes(); m > 0 {
-			maxB = m
+			return m
 		}
 	}
+	return 5 << 20
+}
+
+func (s *Source) downloadAudio(ctx context.Context, cfg config.ChannelConfig, rawURL string) ([]byte, error) {
+	maxB := s.effectiveAudioMaxBytes()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err

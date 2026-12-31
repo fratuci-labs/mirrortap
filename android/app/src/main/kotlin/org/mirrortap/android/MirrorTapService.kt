@@ -186,12 +186,8 @@ class MirrorTapService : Service() {
                     bin.absolutePath,
                     "--listen", LISTEN_ADDR,
                     "--data-dir", dataDir.absolutePath,
-                    "--media-temp-dir", mediaTmp.absolutePath,
                     "--dns-file", dnsFile.absolutePath,
                 )
-                if (ServiceStateStore.isAudioRelayEnabled(this)) {
-                    args.add("--enable-audio-relay=true")
-                }
 
                 try {
                     val pb = ProcessBuilder(args)

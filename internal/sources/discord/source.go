@@ -20,6 +20,7 @@ import (
 type Options struct {
 	Cursors       storage.CursorStore
 	NeedAudio     func() bool
+	VoiceOnly     func() bool
 	AudioMaxBytes func() int64
 }
 
@@ -30,6 +31,7 @@ type Source struct {
 	cfg           config.ChannelConfig
 	cursors       storage.CursorStore
 	needAudio     func() bool
+	voiceOnly     func() bool
 	audioMaxBytes func() int64
 	emit          event.EventSink
 	httpClient    *http.Client
@@ -51,6 +53,7 @@ func New(cfg config.ChannelConfig, opts Options) (*Source, error) {
 		cfg:           cfg,
 		cursors:       opts.Cursors,
 		needAudio:     opts.NeedAudio,
+		voiceOnly:     opts.VoiceOnly,
 		audioMaxBytes: opts.AudioMaxBytes,
 		httpClient:    &http.Client{Timeout: 20 * time.Second},
 		status: event.SourceStatus{
@@ -176,6 +179,7 @@ type discordMessage struct {
 	ChannelName     string `json:"channel_name,omitempty"`
 	GuildID         string `json:"guild_id,omitempty"`
 	Content         string `json:"content"`
+	Flags           int    `json:"flags,omitempty"`
 	Timestamp       string `json:"timestamp,omitempty"`
 	EditedTimestamp string `json:"edited_timestamp,omitempty"`
 	Author          struct {
@@ -191,6 +195,7 @@ type discordMessage struct {
 		Size        int64   `json:"size"`
 		URL         string  `json:"url"`
 		DurationSec float64 `json:"duration_secs,omitempty"`
+		Waveform    string  `json:"waveform,omitempty"`
 	} `json:"attachments,omitempty"`
 }
 
@@ -301,26 +306,40 @@ func (s *Source) ingestMessage(ctx context.Context, dispatchType string, m disco
 		m.Content = ""
 	}
 
+	const discordFlagIsVoiceMessage = 1 << 13
+	voiceOnly := s.isVoiceOnly()
+	maxB := s.effectiveAudioMaxBytes()
+
 	var atts []event.Attachment
 	var audioURL string
 	var audioAtt event.Attachment
+	hasVoice := false
 	for _, a := range m.Attachments {
 		mt := strings.TrimSpace(a.ContentType)
 		if mt == "" {
 			mt = "application/octet-stream"
 		}
 		kind := classifyMime(mt)
+		isVoice := kind == "audio" && ((m.Flags&discordFlagIsVoiceMessage) != 0 ||
+			strings.TrimSpace(a.Waveform) != "" ||
+			(a.DurationSec > 0 && !isPlainAudioFileExt(a.Filename)))
+		if isVoice {
+			hasVoice = true
+		}
 		att := event.Attachment{
 			Kind:            kind,
 			MimeType:        mt,
 			FileName:        a.Filename,
 			SizeBytes:       a.Size,
 			DurationSeconds: int(a.DurationSec),
+			IsVoice:         isVoice,
 		}
 		atts = append(atts, att)
 		if kind == "audio" && audioURL == "" && strings.TrimSpace(a.URL) != "" {
-			audioURL = strings.TrimSpace(a.URL)
-			audioAtt = att
+			if (!voiceOnly || isVoice) && (a.Size <= 0 || a.Size <= maxB) {
+				audioURL = strings.TrimSpace(a.URL)
+				audioAtt = att
+			}
 		}
 	}
 
@@ -357,6 +376,7 @@ func (s *Source) ingestMessage(ctx context.Context, dispatchType string, m disco
 		SenderName:      senderName,
 		BodyText:        m.Content,
 		OccurredAt:      event.FormatTimestamp(occ),
+		IsVoice:         hasVoice,
 		Attachments:     atts,
 	}
 
@@ -368,6 +388,7 @@ func (s *Source) ingestMessage(ctx context.Context, dispatchType string, m disco
 				MimeType:        audioAtt.MimeType,
 				FileName:        audioAtt.FileName,
 				DurationSeconds: audioAtt.DurationSeconds,
+				IsVoice:         audioAtt.IsVoice,
 			}
 		}
 	}
@@ -378,13 +399,34 @@ func (s *Source) ingestMessage(ctx context.Context, dispatchType string, m disco
 	return true, nil
 }
 
-func (s *Source) downloadAudio(ctx context.Context, rawURL string) ([]byte, error) {
-	maxB := int64(25 << 20)
+func (s *Source) isVoiceOnly() bool {
+	if s.voiceOnly == nil {
+		return true
+	}
+	return s.voiceOnly()
+}
+
+func (s *Source) effectiveAudioMaxBytes() int64 {
 	if s.audioMaxBytes != nil {
 		if m := s.audioMaxBytes(); m > 0 {
-			maxB = m
+			return m
 		}
 	}
+	return 5 << 20
+}
+
+func isPlainAudioFileExt(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	for _, ext := range []string{".mp3", ".wav", ".flac", ".m4a", ".aac"} {
+		if strings.HasSuffix(low, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Source) downloadAudio(ctx context.Context, rawURL string) ([]byte, error) {
+	maxB := s.effectiveAudioMaxBytes()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err

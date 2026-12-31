@@ -5,7 +5,7 @@ set -euo pipefail
 # plus MirrorTap-macos-universal.dmg and MirrorTap-macos-universal.zip in dist/.
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.2.0}"
 DIST_DIR="$ROOT_DIR/dist"
 BUILD_TMP="$ROOT_DIR/.cache/macos-app-build"
 APP_NAME="MirrorTap.app"

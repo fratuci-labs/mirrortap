@@ -49,6 +49,7 @@ type Attachment struct {
 	FileName        string `json:"file_name,omitempty"`
 	SizeBytes       int64  `json:"size_bytes,omitempty"`
 	DurationSeconds int    `json:"duration_seconds,omitempty"`
+	IsVoice         bool   `json:"is_voice,omitempty"`
 }
 
 // TranscriptionInfo carries metadata about asynchronous or synchronous audio transcription.
@@ -79,19 +80,22 @@ type Event struct {
 	Transcript      string             `json:"transcript,omitempty"`
 	OccurredAt      string             `json:"occurred_at"`
 	TranscribedAt   string             `json:"transcribed_at,omitempty"`
+	IsVoice         bool               `json:"is_voice,omitempty"`
 	AudioURL        string             `json:"audio_url,omitempty"`
+	AudioBase64     string             `json:"audio_base64,omitempty"`
 	AudioMime       string             `json:"audio_mime,omitempty"`
 	Transcription   *TranscriptionInfo `json:"transcription,omitempty"`
 	Attachments     []Attachment       `json:"attachments,omitempty"`
 }
 
-// AudioPayload carries transient audio bytes inside the process for optional local relay
-// or transcription. It is never marshaled into webhook JSON.
+// AudioPayload carries transient audio bytes inside the process for in-RAM Base64 encoding,
+// optional local relay, or transcription. It is never marshaled directly into webhook JSON.
 type AudioPayload struct {
 	Data            []byte
 	MimeType        string
 	FileName        string
 	DurationSeconds int
+	IsVoice         bool
 }
 
 // IncomingEvent wraps a normalized channel event with optional transient audio bytes.

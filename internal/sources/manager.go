@@ -2,6 +2,7 @@ package sources
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -113,6 +114,27 @@ func NewManager(
 				m.dispatcher.UpdateConfig(savedDel)
 			}
 		}
+		var savedMed config.MediaConfig
+		if ok, err := store.GetSetting("media", &savedMed); err == nil && ok {
+			if savedMed.SendVoiceBase64 != nil {
+				m.cfg.Media.SendVoiceBase64 = savedMed.SendVoiceBase64
+			}
+			if savedMed.VoiceOnly != nil {
+				m.cfg.Media.VoiceOnly = savedMed.VoiceOnly
+			}
+			if savedMed.MaxBytes > 0 {
+				m.cfg.Media.MaxBytes = savedMed.MaxBytes
+			}
+			if savedMed.TTLSec > 0 {
+				m.cfg.Media.TTLSec = savedMed.TTLSec
+			}
+			if strings.TrimSpace(savedMed.BaseURL) != "" {
+				m.cfg.Media.BaseURL = savedMed.BaseURL
+			}
+			if strings.TrimSpace(savedMed.Token) != "" {
+				m.cfg.Media.Token = savedMed.Token
+			}
+		}
 	}
 
 	// Merge config-file channels with persisted SQLite channels (SQLite wins on matching ID).
@@ -143,10 +165,20 @@ func (m *Manager) buildDeps() BuildDeps {
 		NeedAudio: func(channelID string) bool {
 			return m.needsAudioBytes(channelID)
 		},
+		VoiceOnly: func(channelID string) bool {
+			return m.isVoiceOnly(channelID)
+		},
 		AudioMaxBytes: func(channelID string) int64 {
 			return m.audioMaxBytes(channelID)
 		},
 	}
+}
+
+func (m *Manager) isVoiceOnly(_ string) bool {
+	m.mu.RLock()
+	vo := m.cfg.Media.ShouldVoiceOnly()
+	m.mu.RUnlock()
+	return vo
 }
 
 func (m *Manager) needsAudioBytes(channelID string) bool {
@@ -159,29 +191,22 @@ func (m *Manager) needsAudioBytes(channelID string) bool {
 	}
 	m.mu.RUnlock()
 
+	zmEnabled, _, _ := cfg.EffectiveZeroMedia(ch)
 	tr := cfg.EffectiveTranscription(ch)
 	if tr.Enabled {
+		// Even in zero-media mode, transcription may use transient RAM bytes unless zero_media explicitly forbids audio download without transcription.
 		return true
 	}
-	zmEnabled, _, _ := cfg.EffectiveZeroMedia(ch)
-	return !zmEnabled && cfg.Media.EnableAudioRelay && m.relay != nil
+	if zmEnabled {
+		return false
+	}
+	return cfg.Media.ShouldSendVoiceBase64() || (cfg.Media.EnableAudioRelay && m.relay != nil)
 }
 
-func (m *Manager) audioMaxBytes(channelID string) int64 {
+func (m *Manager) audioMaxBytes(_ string) int64 {
 	m.mu.RLock()
-	cfg := m.cfg
-	ent := m.channels[channelID]
-	var ch config.ChannelConfig
-	if ent != nil {
-		ch = ent.cfg
-	}
+	maxB := m.cfg.Media.EffectiveMaxBytes()
 	m.mu.RUnlock()
-
-	maxB := cfg.Media.EffectiveMaxBytes()
-	tr := cfg.EffectiveTranscription(ch)
-	if tr.Enabled && tr.EffectiveMaxBytes() > maxB {
-		maxB = tr.EffectiveMaxBytes()
-	}
 	return maxB
 }
 
@@ -283,14 +308,19 @@ func (m *Manager) ConfigSnapshot() config.Config {
 	return out
 }
 
-// UpdateGlobalSettings updates and persists global webhook/zero-media/transcription/redaction/delivery settings.
+// UpdateGlobalSettings updates and persists global webhook/zero-media/transcription/redaction/delivery/media settings.
 func (m *Manager) UpdateGlobalSettings(
 	wh *config.WebhookConfig,
 	zm *config.ZeroMediaConfig,
 	tr *config.TranscriptionConfig,
 	red *config.RedactionConfig,
 	del *config.DeliveryConfig,
+	med ...*config.MediaConfig,
 ) error {
+	var medCfg *config.MediaConfig
+	if len(med) > 0 {
+		medCfg = med[0]
+	}
 	if red != nil {
 		if _, err := redact.New(*red); err != nil {
 			return err
@@ -324,6 +354,26 @@ func (m *Manager) UpdateGlobalSettings(
 	if del != nil {
 		m.cfg.Delivery = *del
 	}
+	if medCfg != nil {
+		if medCfg.SendVoiceBase64 != nil {
+			m.cfg.Media.SendVoiceBase64 = medCfg.SendVoiceBase64
+		}
+		if medCfg.VoiceOnly != nil {
+			m.cfg.Media.VoiceOnly = medCfg.VoiceOnly
+		}
+		if medCfg.MaxBytes > 0 {
+			m.cfg.Media.MaxBytes = medCfg.MaxBytes
+		}
+		if medCfg.TTLSec > 0 {
+			m.cfg.Media.TTLSec = medCfg.TTLSec
+		}
+		if strings.TrimSpace(medCfg.BaseURL) != "" {
+			m.cfg.Media.BaseURL = strings.TrimSpace(medCfg.BaseURL)
+		}
+		if strings.TrimSpace(medCfg.Token) != "" && !strings.Contains(medCfg.Token, "••••") {
+			m.cfg.Media.Token = strings.TrimSpace(medCfg.Token)
+		}
+	}
 	curCfg := m.cfg
 	m.mu.Unlock()
 
@@ -345,6 +395,9 @@ func (m *Manager) UpdateGlobalSettings(
 		}
 		if del != nil {
 			_ = m.store.SetSetting("delivery", curCfg.Delivery)
+		}
+		if medCfg != nil {
+			_ = m.store.SetSetting("media", curCfg.Media)
 		}
 	}
 	if tr != nil {
@@ -618,12 +671,24 @@ func (m *Manager) HandleIncoming(ctx context.Context, inc event.IncomingEvent) e
 	}
 
 	hasAudioBytes := inc.Audio != nil && len(inc.Audio.Data) > 0
+	voiceAllowed := hasAudioBytes &&
+		(!cfg.Media.ShouldVoiceOnly() || inc.Audio.IsVoice) &&
+		int64(len(inc.Audio.Data)) <= cfg.Media.EffectiveMaxBytes()
 
-	// 1. Optional local ephemeral audio relay (only when zero_media is OFF and relay is ON).
-	if hasAudioBytes && !zmEnabled && cfg.Media.EnableAudioRelay && m.relay != nil {
+	// 1a. In-RAM voice-note Base64 delivery (zero disk files, native PTT/voice notes <= 5 MiB).
+	if voiceAllowed && !zmEnabled && cfg.Media.ShouldSendVoiceBase64() {
+		evt.IsVoice = inc.Audio.IsVoice
+		evt.AudioMime = inc.Audio.MimeType
+		evt.AudioBase64 = base64.StdEncoding.EncodeToString(inc.Audio.Data)
+	}
+
+	// 1b. Optional local ephemeral audio relay (only when zero_media is OFF and relay is explicitly ON).
+	if voiceAllowed && !zmEnabled && cfg.Media.EnableAudioRelay && m.relay != nil {
 		if _, urlStr, sErr := m.relay.Store(inc.Audio.Data, inc.Audio.MimeType, inc.Audio.FileName); sErr == nil {
 			evt.AudioURL = urlStr
-			evt.AudioMime = inc.Audio.MimeType
+			if evt.AudioMime == "" {
+				evt.AudioMime = inc.Audio.MimeType
+			}
 		} else {
 			m.logger.Warn("ephemeral audio relay store skipped", "channel_id", evt.ChannelID, "err", sErr)
 		}
@@ -631,7 +696,7 @@ func (m *Manager) HandleIncoming(ctx context.Context, inc event.IncomingEvent) e
 
 	// 2. Optional audio transcription (async two-phase default, or sync inline).
 	var launchAsyncAudio *event.AudioPayload
-	if hasAudioBytes && trCfg.Enabled && evt.EventType == event.EventMessageCreated {
+	if voiceAllowed && trCfg.Enabled && evt.EventType == event.EventMessageCreated {
 		trBackend, tErr := transcribe.NewWithEngine(trCfg, m.whisperEngine)
 		if tErr != nil {
 			m.logger.Warn("transcriber init failed", "channel_id", evt.ChannelID, "err", tErr)
@@ -675,6 +740,15 @@ func (m *Manager) HandleIncoming(ctx context.Context, inc event.IncomingEvent) e
 				launchAsyncAudio = &audioCopy
 			}
 		}
+	}
+
+	// Zero incoming transient audio bytes in RAM immediately after event preparation
+	// (async transcription, when active, operates on its own isolated copy and zeros it upon completion).
+	if inc.Audio != nil && len(inc.Audio.Data) > 0 {
+		for i := range inc.Audio.Data {
+			inc.Audio.Data[i] = 0
+		}
+		inc.Audio.Data = nil
 	}
 
 	// 3. Enforce Zero-Media output policy when enabled.
@@ -810,6 +884,7 @@ func applyTranscriptToBody(evt *event.Event, text, mode string) {
 
 func applyZeroMediaPolicy(evt *event.Event, stripAttachments, placeholder bool) {
 	evt.AudioURL = ""
+	evt.AudioBase64 = ""
 	evt.AudioMime = ""
 	if placeholder && strings.TrimSpace(evt.BodyText) == "" && strings.TrimSpace(evt.Transcript) == "" && len(evt.Attachments) > 0 {
 		kind := strings.TrimSpace(evt.Attachments[0].Kind)
