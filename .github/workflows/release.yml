@@ -38,14 +38,17 @@ jobs:
 
   macos-app:
     name: Build macOS Universal App (.dmg & .zip)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
+    needs: [cli]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/download-artifact@v4
         with:
-          go-version-file: go.mod
+          name: cli-binaries
+          path: dist
       - name: Package MirrorTap.app (arm64 + x86_64)
         run: |
+          chmod +x dist/mirrortap-darwin-*
           RAW_TAG="${GITHUB_REF_NAME:-${{ inputs.tag }}}"
           VER="${RAW_TAG#v}"
           VERSION="$VER" make macos-app

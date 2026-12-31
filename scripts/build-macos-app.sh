@@ -15,18 +15,35 @@ LDFLAGS="-s -w -X main.version=${VERSION}"
 mkdir -p "$DIST_DIR" "$BUILD_TMP"
 rm -rf "$APP_DIR" "$BUILD_TMP"/*
 
-echo "==> [1/4] Building pure-Go mirrortap daemon (darwin/arm64 + darwin/amd64, CGO_ENABLED=0)..."
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o "$BUILD_TMP/mirrortap-arm64" "$ROOT_DIR/cmd/mirrortap"
-CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o "$BUILD_TMP/mirrortap-amd64" "$ROOT_DIR/cmd/mirrortap"
+echo "==> [1/4] Preparing pure-Go mirrortap daemon (darwin/arm64 + darwin/amd64, CGO_ENABLED=0)..."
+if [ -f "$DIST_DIR/mirrortap-darwin-arm64" ] && [ -f "$DIST_DIR/mirrortap-darwin-amd64" ]; then
+  echo "    Reusing pre-built darwin binaries from $DIST_DIR"
+  cp "$DIST_DIR/mirrortap-darwin-arm64" "$BUILD_TMP/mirrortap-arm64"
+  cp "$DIST_DIR/mirrortap-darwin-amd64" "$BUILD_TMP/mirrortap-amd64"
+else
+  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o "$BUILD_TMP/mirrortap-arm64" "$ROOT_DIR/cmd/mirrortap"
+  CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o "$BUILD_TMP/mirrortap-amd64" "$ROOT_DIR/cmd/mirrortap"
+fi
 lipo -create -output "$BUILD_TMP/mirrortap-universal" "$BUILD_TMP/mirrortap-arm64" "$BUILD_TMP/mirrortap-amd64"
 chmod +x "$BUILD_TMP/mirrortap-universal"
 
 echo "==> [2/4] Compiling native macOS Swift launcher (arm64 + x86_64)..."
-swiftc -O -target arm64-apple-macos13.0 "$ROOT_DIR/macos/MirrorTapApp.swift" -framework Cocoa -framework WebKit -o "$BUILD_TMP/MirrorTapLauncher-arm64"
+BUILT_ARM64=0
+BUILT_AMD64=0
+if swiftc -O -target arm64-apple-macos13.0 "$ROOT_DIR/macos/MirrorTapApp.swift" -framework Cocoa -framework WebKit -o "$BUILD_TMP/MirrorTapLauncher-arm64" 2>/dev/null; then
+  BUILT_ARM64=1
+fi
 if swiftc -O -target x86_64-apple-macos13.0 "$ROOT_DIR/macos/MirrorTapApp.swift" -framework Cocoa -framework WebKit -o "$BUILD_TMP/MirrorTapLauncher-amd64" 2>/dev/null; then
+  BUILT_AMD64=1
+fi
+if [ "$BUILT_ARM64" = "1" ] && [ "$BUILT_AMD64" = "1" ]; then
   lipo -create -output "$BUILD_TMP/MirrorTapLauncher" "$BUILD_TMP/MirrorTapLauncher-arm64" "$BUILD_TMP/MirrorTapLauncher-amd64"
-else
+elif [ "$BUILT_ARM64" = "1" ]; then
   cp "$BUILD_TMP/MirrorTapLauncher-arm64" "$BUILD_TMP/MirrorTapLauncher"
+elif [ "$BUILT_AMD64" = "1" ]; then
+  cp "$BUILD_TMP/MirrorTapLauncher-amd64" "$BUILD_TMP/MirrorTapLauncher"
+else
+  swiftc -O "$ROOT_DIR/macos/MirrorTapApp.swift" -framework Cocoa -framework WebKit -o "$BUILD_TMP/MirrorTapLauncher"
 fi
 chmod +x "$BUILD_TMP/MirrorTapLauncher"
 
