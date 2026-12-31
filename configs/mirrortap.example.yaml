@@ -1,0 +1,152 @@
+# mirrortap configuration example (YAML or JSON)
+# All fields can also be overridden via MIRRORTAP_* env vars or CLI flags.
+
+listen: "127.0.0.1:8787"
+allow_remote: false
+no_ui: false
+data_dir: "./data"
+
+# Global destination webhook (channels may override URL/secret individually)
+webhook:
+  url: "https://your-consumer.example.com/webhooks/mirrortap"
+  secret: "change-me-strong-shared-secret"
+  send_bearer_auth: true
+  timeout_sec: 15
+
+# Delivery resilience mode:
+#   "outbox"      -> ephemeral SQLite buffer with exponential backoff + jitter (deletes row after HTTP 2xx)
+#   "passthrough" -> 100% RAM stateless delivery (zero message content touches disk)
+delivery:
+  mode: "outbox"
+  delete_on_delivery: true
+  workers: 4
+  max_attempts: 12
+  base_backoff_sec: 2
+  max_backoff_sec: 300
+
+# Optional local ephemeral audio relay (GET http://127.0.0.1:8787/media/<id>)
+# Never persists audio permanently on disk; purged automatically after TTL and on shutdown.
+media:
+  enable_audio_relay: false
+  ttl_sec: 600          # 10 minutes
+  max_bytes: 26214400   # 25 MiB
+  base_url: "http://127.0.0.1:8787"
+  token: ""             # defaults to webhook.secret when empty
+
+# Optional strict Zero-Media output policy (blocks audio_url / audio_mime and optionally strips attachments)
+zero_media:
+  enabled: true
+  strip_attachments: true
+  placeholder_on_empty_body: false
+
+# Optional speech-to-text transcription for audio/voice messages
+# In "async" mode (recommended): emits message.created immediately, then emits correlated message.transcribed
+# referencing the original message_id via target_message_id.
+transcription:
+  enabled: false
+  provider: "whisper_local"       # "whisper_local" (offline, on-demand GGML download) | "openai_compatible" | "command"
+  dispatch_mode: "async"          # "async" (2-phase) | "sync"
+  language: "pt"                  # empty = auto-detect
+  # Local Whisper options (downloaded automatically on demand into <data_dir>/models when transcription is enabled):
+  #   small-q5_1 (181 MB, high accuracy PT-BR / multilingual) + Silero VAD (0.9 MB)
+  model_dir: ""                   # defaults to <data_dir>/models
+  idle_sec: 300                   # hibernates local whisper-server after 5 min idle to free RAM
+  threads: 0                      # 0 = auto (NumCPU/2, clamped 1..4)
+  # For provider: "openai_compatible":
+  endpoint_url: "https://api.openai.com/v1/audio/transcriptions"
+  api_key: ""
+  model: "whisper-1"
+  # For provider: "command" (custom local CLI binary):
+  # command: ["whisper-cli", "-m", "/path/to/ggml-small-q5_1.bin", "-nt", "-f", "{{file}}"]
+  timeout_sec: 60
+  max_bytes: 26214400
+  mode: "fill_body"               # "fill_body" | "field_only"
+  emit_on_error: true
+
+# Optional pure-Go RE2 regex password & credential redaction (runs before outbox/webhook)
+redaction:
+  enabled: true
+  replacement: "[REDACTED:{{rule}}]"
+  enable_otp_rule: false          # set true to also mask contextual 2FA/OTP codes
+  disabled_rules: []              # e.g. ["jwt", "otp_codes"]
+  custom_rules:
+    - name: "internal_pin"
+      pattern: '\bPIN-[0-9]{6}\b'
+      replacement: "[REDACTED:pin]"
+
+channels:
+  # 1. WhatsApp Multi-Device (QR Code or 8-digit PairPhone)
+  - id: "ch_whatsapp"
+    label: "WhatsApp Main"
+    driver: "whatsapp"
+    enabled: true
+    filters:
+      ignore_status_broadcast: true
+      ignore_newsletters: true
+      capture_direct: true        # forward 1:1 direct messages
+      capture_groups: true        # forward group messages
+      allowed_groups: []          # empty = all groups; populated = only selected group IDs or names
+      history_sync_max_days: -1   # -1 = realtime only (disabled); >0 = last N days; 0 = unlimited
+      block_chats: []
+    credentials:
+      phone_hint: ""              # optional E.164 phone for 8-digit PairPhone pairing
+
+  # 2. Telegram (MTProto via gotd: QR Code / Phone + 2FA — captures 1:1 & all/selected groups + offline pts catch-up)
+  - id: "ch_telegram"
+    label: "Telegram Main"
+    driver: "telegram"
+    enabled: false
+    filters:
+      ignore_newsletters: true
+      capture_direct: true
+      capture_groups: true
+      allowed_groups: []          # empty = all groups; e.g. ["Support", "tg:-1001234567890"]
+      history_sync_max_days: -1
+    credentials:
+      telegram_app_id: 0          # or MIRRORTAP_TELEGRAM_API_ID
+      telegram_app_hash: ""       # or MIRRORTAP_TELEGRAM_API_HASH
+
+  # 4. Discord (Gateway v10 WebSocket or REST cursor polling)
+  - id: "ch_discord"
+    label: "Discord Support"
+    driver: "discord"
+    enabled: false
+    filters:
+      ignore_groups: false
+      allow_chats: []             # e.g. ["dc:123456789012345678"]
+    credentials:
+      bot_token: "your-discord-bot-token"
+      use_gateway: true           # set false for REST polling with allow_chats
+
+  # 5. Slack (Socket Mode WebSocket or REST conversations.history cursor polling)
+  - id: "ch_slack"
+    label: "Slack Workspace"
+    driver: "slack"
+    enabled: false
+    filters:
+      allow_chats: []             # e.g. ["sl:C0123456789"]
+    credentials:
+      app_token: "xapp-1-..."     # enables Socket Mode real-time WS
+      bot_token: "xoxb-..."       # used for REST polling and audio file download
+      use_gateway: true
+
+  # 6. Email IMAP (strictly read-only EXAMINE + BODY.PEEK[], RFC 6154 \Sent auto-discovery)
+  - id: "ch_email"
+    label: "Support Inbox"
+    driver: "imap"
+    enabled: false
+    filters:
+      folders: ["INBOX"]
+      auto_include_sent: true
+      auto_filter_spam: true
+      history_sync_max_days: -1   # seeds cursor at UIDNEXT-1 on first connect
+      block_senders: ["noreply@", "no-reply@", "mailer-daemon@"]
+      allow_senders: []
+      subject_keywords: []
+    credentials:
+      imap_host: "imap.gmail.com"
+      imap_port: 993
+      imap_tls: true
+      imap_username: "support@example.com"
+      imap_password: "xxxx xxxx xxxx xxxx"
+      poll_interval_sec: 30

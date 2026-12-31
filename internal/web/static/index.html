@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mirrortap — Read-Only Multichannel Webhook Gateway</title>
+<style>
+  :root {
+    --bg: #0f1419; --card: #171f27; --border: #26323f; --text: #e6edf3;
+    --muted: #8b9bb0; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.45; }
+  header { padding: 14px 18px; border-bottom: 1px solid var(--border); background: #131a22; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+  .brand { font-weight: 700; font-size: 18px; letter-spacing: .3px; display: flex; align-items: center; gap: 8px; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; background: #1d3548; color: var(--accent); border: 1px solid #2b4c65; }
+  .badge.ok { background: #132e1e; color: var(--ok); border-color: #1f5434; }
+  .badge.warn { background: #33240d; color: var(--warn); border-color: #5c4014; }
+  .badge.err { background: #351518; color: var(--err); border-color: #632127; }
+  .disclaimer { background: #1e1b11; border-bottom: 1px solid #493b18; color: #f6d38b; padding: 8px 18px; font-size: 11.5px; }
+  nav { position: sticky; top: 0; z-index: 30; background: #131a22; display: flex; gap: 6px; padding: 6px 18px 0; border-bottom: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+  nav button { flex: 1; background: transparent; color: var(--muted); border: none; border-bottom: 3px solid transparent; padding: 11px 14px; cursor: pointer; font-weight: 700; font-size: 14px; }
+  nav button.active { color: var(--accent); border-bottom-color: var(--accent); }
+  main { max-width: 1060px; margin: 0 auto; padding: 16px; }
+  .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 15px; scroll-margin-top: 68px; }
+  h2 { margin: 0 0 12px; font-size: 16px; }
+  h3 { margin: 12px 0 8px; font-size: 14px; color: var(--accent); }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  input, select, textarea { width: 100%; background: #0d1318; border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+  textarea { min-height: 76px; font-family: ui-monospace, SFMono-Regular, monospace; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .check { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 13px; color: var(--text); cursor: pointer; }
+  .check input { width: auto; }
+  .btn { background: #1d4f73; color: #fff; border: 1px solid #2b6e9e; border-radius: 6px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .btn:hover { filter: brightness(1.1); }
+  .btn.sec { background: #222c37; border-color: var(--border); color: var(--text); }
+  .btn.danger { background: #7f1d1d; border-color: #991b1b; color: #fff; }
+  .kpi { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .kpi .box { flex: 1; min-width: 110px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .kpi .v { font-size: 20px; font-weight: 700; }
+  .kpi .k { font-size: 11px; color: var(--muted); }
+  .hidden { display: none !important; }
+  .qrbox { background: #fff; padding: 10px; border-radius: 8px; display: inline-block; max-width: 240px; }
+  .qrbox img { display: block; width: 210px; height: 210px; }
+  .code8 { font-family: ui-monospace, monospace; font-size: 24px; letter-spacing: 3px; font-weight: 700; color: var(--ok); padding: 8px 12px; background: #0d1318; border-radius: 6px; display: inline-block; margin: 6px 0; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .subbox { background: #111820; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 8px; }
+  .grp-list { max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; background: #0d1318; margin-top: 8px; }
+  pre { background: #0b1015; border: 1px solid var(--border); padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .ch-card { display: flex; flex-direction: column; gap: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">mirrortap <span class="badge ok">READ-ONLY BY DESIGN</span> <span class="badge" id="verBadge">v...</span></div>
+  <div class="row">
+    <span class="badge warn" id="hdrWhisperPill" style="cursor:pointer" onclick="jumpToWhisper()">🎙 Whisper: verificando...</span>
+  </div>
+</header>
+
+<nav>
+  <button id="navBtnInput" class="active" onclick="showTab('input', this)">1. Entrada (Canais)</button>
+  <button id="navBtnOutput" onclick="showTab('output', this)">2. Saída (Webhook & Whisper)</button>
+</nav>
+
+<div class="disclaimer" id="disclaimerBox">
+  Aviso: o mirrortap é um utilitário open-source independente, não oficial e estritamente somente leitura ("AS IS"), sem vínculo ou endosso de Meta/WhatsApp, Telegram, Discord ou Slack. Conectores não oficiais (QR/userbot) podem violar termos das plataformas e causar bloqueio ou banimento da conta/número. Os autores não se responsabilizam por banimentos ou quaisquer prejuízos/danos diretos ou indiretos — o uso é por conta e risco exclusivos do usuário.
+</div>
+
+<main>
+  <div class="kpi">
+    <div class="box"><div class="v" id="kChannels">0</div><div class="k">Canais</div></div>
+    <div class="box"><div class="v" id="kDelivered">0</div><div class="k">Entregues</div></div>
+    <div class="box"><div class="v" id="kPending">0</div><div class="k">Pendentes</div></div>
+    <div class="box"><div class="v" id="kDead">0</div><div class="k">Falhas/Dead</div></div>
+    <div class="box"><div class="v" id="kMode">-</div><div class="k">Modo Entrega</div></div>
+  </div>
+
+  <!-- ABA 1: ENTRADA (CANAIS, PAREAMENTO & FILTROS) -->
+  <section id="tab-input">
+    <div class="grid">
+      <div class="card">
+        <h2>Adicionar / Atualizar Canal</h2>
+        <label>ID do Canal (slug)</label>
+        <input id="chId" placeholder="ex: ch_main">
+        <label>Rótulo</label>
+        <input id="chLabel" placeholder="ex: WhatsApp Principal">
+        <label>Driver (Somente Leitura)</label>
+        <select id="chDriver" onchange="toggleDriverFields()">
+          <option value="whatsapp">WhatsApp (QR Code / Código 8 dígitos)</option>
+          <option value="telegram">Telegram (QR Code / Telefone + 2FA — 1:1 e Grupos)</option>
+          <option value="discord">Discord (Gateway WS / REST Cursors)</option>
+          <option value="slack">Slack (Socket Mode WS / REST Cursors)</option>
+          <option value="imap">E-mail IMAP (EXAMINE + BODY.PEEK[])</option>
+        </select>
+
+        <div id="f-whatsapp">
+          <label>Telefone p/ código de 8 dígitos (opcional, DDI+DDD)</label>
+          <input id="chPhone" placeholder="+5511999990000">
+        </div>
+        <div id="f-telegram" class="hidden">
+          <label>Telegram API ID (my.telegram.org)</label>
+          <input id="chTgAppId" type="number" placeholder="123456">
+          <label>Telegram API Hash</label>
+          <input id="chTgAppHash" placeholder="hash...">
+        </div>
+        <div id="f-token" class="hidden">
+          <label>Bot / API Token</label>
+          <input id="chBotToken" placeholder="token...">
+        </div>
+        <div id="f-slack" class="hidden">
+          <label>Slack App-Level Token (xapp-... p/ Socket Mode)</label>
+          <input id="chAppToken" placeholder="xapp-1-...">
+        </div>
+        <div id="f-imap" class="hidden">
+          <label>Servidor IMAP</label>
+          <input id="chImapHost" placeholder="imap.gmail.com">
+          <label>Porta (padrão 993 TLS)</label>
+          <input id="chImapPort" type="number" value="993">
+          <label>Usuário / E-mail</label>
+          <input id="chImapUser" placeholder="conta@dominio.com">
+          <label>Senha / Senha de App</label>
+          <input id="chImapPass" type="password" placeholder="xxxx xxxx xxxx xxxx">
+        </div>
+
+        <div id="f-routing" class="subbox">
+          <h3 style="margin-top:0">O que redirecionar para o Webhook</h3>
+          <label class="check"><input type="checkbox" id="chCaptureDirect" checked> Mensagens diretas (conversas 1:1)</label>
+          <label class="check"><input type="checkbox" id="chCaptureGroups" checked onchange="toggleGroupScope()"> Mensagens de grupos / canais</label>
+          <div id="chGroupScopeBox">
+            <label>Escopo dos grupos</label>
+            <select id="chGroupMode" onchange="toggleGroupScope()">
+              <option value="all">Todos os grupos</option>
+              <option value="selected">Apenas grupos selecionados</option>
+            </select>
+            <div id="chAllowedGroupsWrap" class="hidden">
+              <label>Grupos selecionados (IDs ou nomes, separados por vírgula)</label>
+              <input id="chAllowedGroups" placeholder="ex: Suporte, 120363000@g.us, tg:-100123">
+            </div>
+          </div>
+        </div>
+
+        <label>Blocklist de chats (opcional, separado por vírgula)</label>
+        <input id="chBlock" placeholder="ex: 5511888880000">
+        <label>Webhook destino específico do canal (opcional, sobrescreve global)</label>
+        <input id="chWhUrl" placeholder="https://seu-endpoint.local/webhook">
+        <label class="check"><input type="checkbox" id="chEnabled" checked> Canal ativo</label>
+        <div class="row" style="margin-top:10px">
+          <button class="btn" onclick="saveChannel()">Salvar Canal</button>
+        </div>
+        <div class="muted" id="chMsg" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <h2 id="sidePanelTitle">Pareamento & Seleção de Grupos</h2>
+        <div id="sidePanel" class="muted">
+          Use <b>Parear</b> para vincular WhatsApp ou Telegram (QR / código) ou <b>Filtros / Grupos</b> em qualquer canal abaixo para escolher mensagens diretas e grupos específicos.
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top:14px" class="grid" id="channelList"></div>
+  </section>
+
+  <!-- ABA 2: SAÍDA (WEBHOOK, ZERO-MÍDIA, TRANSCRIÇÃO, REDAÇÃO & FILA) -->
+  <section id="tab-output" class="hidden">
+    <div class="grid">
+      <div class="card">
+        <h2>Webhook Destino & Modo de Entrega</h2>
+        <label>URL do Webhook Global</label>
+        <input id="whUrl" placeholder="https://seu-servidor.com/webhooks/mirrortap">
+        <label>Segredo (HMAC-SHA256 + Bearer)</label>
+        <input id="whSecret" placeholder="segredo-compartilhado">
+        <label class="check"><input type="checkbox" id="whBearer" checked> Enviar Authorization: Bearer &lt;segredo&gt;</label>
+
+        <h3>Persistência de Entrega</h3>
+        <label>Modo</label>
+        <select id="delMode">
+          <option value="outbox">Outbox SQLite Efêmero (resiliente, apaga após HTTP 2xx)</option>
+          <option value="passthrough">Passthrough 100% RAM (zero conteúdo de mensagem em disco)</option>
+        </select>
+        <label class="check"><input type="checkbox" id="delDeleteOn2xx" checked> Apagar da tabela outbox imediatamente após HTTP 2xx</label>
+
+        <div class="row" style="margin-top:10px">
+          <button class="btn" onclick="saveSettings()">Salvar Configurações de Saída</button>
+          <button class="btn sec" onclick="testWebhook()">Disparar Evento de Teste</button>
+        </div>
+        <pre id="whTestOut" class="hidden" style="margin-top:10px"></pre>
+      </div>
+
+      <div class="card" id="whisperCard">
+        <h2>Transcrição de Áudio (Whisper) & Zero-Mídia</h2>
+        <label class="check" style="font-weight:600;font-size:14px"><input type="checkbox" id="trEnabled"> Habilitar transcrição de áudios / notas de voz</label>
+        <label>Provedor</label>
+        <select id="trProvider" onchange="toggleTranscriptionFields()">
+          <option value="whisper_local">Whisper Local Offline — Small Q5_1 (Download sob demanda)</option>
+          <option value="openai_compatible">HTTP OpenAI-compatível (OpenAI / Groq / faster-whisper)</option>
+          <option value="command">Comando CLI local (ex: whisper-cli)</option>
+        </select>
+
+        <div id="whisperLocalBox" style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:8px;background:#0c1118">
+          <div class="row" style="justify-content:space-between">
+            <b style="font-size:13px">Status do Download — Whisper Small Q5_1</b>
+            <span id="whisperEngineBadge" class="badge warn">verificando...</span>
+          </div>
+          <div id="whisperDownloadStatusBanner" style="margin:8px 0;padding:8px 10px;border-radius:6px;font-size:12.5px;font-weight:600;border:1px solid var(--border);background:#131a22">
+            Verificando modelo local...
+          </div>
+          <div id="whisperEngineNote" class="muted" style="margin:6px 0"></div>
+          <div id="whisperDlBox" class="hidden" style="margin:8px 0;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">
+            <div class="muted" id="whisperDlStage">Preparando...</div>
+            <div style="height:8px;background:#1f2937;border-radius:4px;overflow:hidden;margin-top:6px">
+              <div id="whisperDlBar" style="height:100%;width:0%;background:var(--accent);transition:width .2s"></div>
+            </div>
+          </div>
+          <div id="whisperModelList" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"></div>
+        </div>
+
+        <div id="trExternalFields" class="hidden">
+          <label>Endpoint URL</label>
+          <input id="trEndpoint" placeholder="https://api.openai.com/v1/audio/transcriptions">
+          <label>API Key (opcional para servidor local)</label>
+          <input id="trKey" placeholder="sk-...">
+          <label>Modelo</label>
+          <input id="trModel" placeholder="whisper-1">
+        </div>
+
+        <label>Modo de despacho</label>
+        <select id="trDispatch">
+          <option value="async">Assíncrono em 2 fases (message.created imediato + message.transcribed)</option>
+          <option value="sync">Síncrono (aguarda transcrição antes de enviar message.created)</option>
+        </select>
+        <label>Idioma (opcional, ex: pt — vazio = detecção automática)</label>
+        <input id="trLang" placeholder="pt">
+
+        <h3>Política Zero-Mídia na Saída</h3>
+        <label class="check"><input type="checkbox" id="zmEnabled"> Ativar saída Zero-Mídia (nunca envia audio_url nem binários)</label>
+        <label class="check"><input type="checkbox" id="zmStrip" checked> Remover array attachments do JSON final</label>
+        <label class="check"><input type="checkbox" id="zmPlaceholder"> Inserir marcador textual [audio]/[image] se corpo vazio</label>
+
+        <div class="row" style="margin-top:10px">
+          <button class="btn" onclick="saveSettings()">Salvar Configurações de Saída</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Ocultação de Senhas e Credenciais (Regex RE2)</h2>
+        <label class="check"><input type="checkbox" id="redEnabled" checked> Ocultar senhas, tokens, API keys, JWT, PEM e URLs</label>
+        <label class="check"><input type="checkbox" id="redOtp"> Ocultar também códigos OTP / 2FA</label>
+        <label>Template de substituição</label>
+        <input id="redRep" value="[REDACTED:{{rule}}]">
+        <label>Regras desabilitadas (separadas por vírgula)</label>
+        <input id="redDisabled" placeholder="ex: password_kv, jwt">
+        <div class="row" style="margin-top:10px">
+          <button class="btn" onclick="saveSettings()">Salvar Configurações de Saída</button>
+        </div>
+
+        <h3>Testador Interativo de Regex</h3>
+        <textarea id="redSample">Minha senha é: S3nh@Forte! Token: ghp_1234567890abcdefghijklmnopqrstuvwxyz e postgres://admin:pass123@db:5432/app</textarea>
+        <div class="row" style="margin-top:8px">
+          <button class="btn sec" onclick="testRedaction()">Testar Ocultação</button>
+        </div>
+        <pre id="redOut" class="hidden" style="margin-top:8px"></pre>
+      </div>
+
+      <div class="card">
+        <h2>Fila Outbox & Últimos Erros</h2>
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn sec" onclick="refreshAll()">Atualizar</button>
+          <button class="btn" onclick="retryDead()">Reenviar Itens Dead</button>
+        </div>
+        <pre id="outboxLog">Carregando...</pre>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+let activePairChannel = null;
+let pairTimer = null;
+let whisperPollTimer = null;
+let channelConfigsById = {};
+
+function toggleTranscriptionFields() {
+  const prov = document.getElementById('trProvider').value;
+  const isLocal = prov === 'whisper_local';
+  document.getElementById('whisperLocalBox').classList.toggle('hidden', !isLocal);
+  document.getElementById('trExternalFields').classList.toggle('hidden', isLocal);
+  if (isLocal) refreshWhisperModels();
+}
+
+function jumpToWhisper() {
+  showTab('output', document.getElementById('navBtnOutput'));
+  const el = document.getElementById('whisperCard');
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function refreshWhisperModels() {
+  try {
+    const st = await api('/api/transcription/models');
+    const badge = document.getElementById('whisperEngineBadge');
+    badge.className = 'badge ' + (st.engine_ready ? 'ok' : 'warn');
+    badge.textContent = st.engine_ready
+      ? (st.vad_ready ? st.engine_kind + ' • VAD OK' : st.engine_kind)
+      : 'motor ausente';
+    document.getElementById('whisperEngineNote').textContent = st.engine_note || '';
+
+    const dl = st.download || {};
+    const hasModel = !!st.active_model_id;
+    const trOn = document.getElementById('trEnabled')?.checked;
+    const pill = document.getElementById('hdrWhisperPill');
+    const banner = document.getElementById('whisperDownloadStatusBanner');
+
+    if (dl.in_progress) {
+      const pct = Math.max(0, Math.min(100, dl.progress_pct || 0)).toFixed(0);
+      if (pill) { pill.className = 'badge warn'; pill.textContent = `🎙 Whisper: Baixando ${pct}%`; }
+      if (banner) {
+        banner.style.borderColor = '#5c4014'; banner.style.color = 'var(--warn)';
+        banner.textContent = `⏳ Baixando modelo Small Q5_1 (${(dl.downloaded_mb||0).toFixed(1)} / ${(dl.total_mb||181).toFixed(0)} MB — ${pct}%)...`;
+      }
+    } else if (hasModel) {
+      if (pill) {
+        pill.className = 'badge ' + (trOn ? 'ok' : '');
+        pill.textContent = trOn ? '🎙 Whisper Small: Ativo ✓' : '🎙 Whisper Small: Baixado (Transcrição OFF)';
+      }
+      if (banner) {
+        banner.style.borderColor = '#1f5434'; banner.style.color = 'var(--ok)';
+        banner.textContent = `✓ Download concluído: Small Q5_1 (181 MB)${st.vad_ready ? ' + Silero VAD' : ''} instalado e pronto!`;
+      }
+    } else {
+      if (pill) { pill.className = 'badge warn'; pill.textContent = '🎙 Whisper: Não baixado (toque p/ configurar)'; }
+      if (banner) {
+        banner.style.borderColor = '#5c4014'; banner.style.color = 'var(--warn)';
+        banner.textContent = '⚠ Modelo Small Q5_1 (181 MB) ainda não baixado. Marque "Habilitar transcrição" e salve (ou clique em Baixar abaixo).';
+      }
+    }
+    const dlBox = document.getElementById('whisperDlBox');
+    if (dl.in_progress || dl.error) {
+      dlBox.classList.remove('hidden');
+      const pct = Math.max(0, Math.min(100, dl.progress_pct || 0));
+      document.getElementById('whisperDlBar').style.width = pct.toFixed(1) + '%';
+      document.getElementById('whisperDlStage').textContent = dl.error
+        ? ('Erro: ' + dl.error)
+        : ((dl.stage || 'Baixando...') + (dl.total_mb > 0 ? ` (${(dl.downloaded_mb||0).toFixed(1)} / ${dl.total_mb.toFixed(1)} MB — ${pct.toFixed(0)}%)` : ''));
+    } else if (dl.stage === 'Modelo pronto!') {
+      dlBox.classList.remove('hidden');
+      document.getElementById('whisperDlBar').style.width = '100%';
+      document.getElementById('whisperDlStage').textContent = 'Modelo pronto e ativado!';
+    } else {
+      dlBox.classList.add('hidden');
+    }
+
+    if (dl.in_progress && !whisperPollTimer) {
+      whisperPollTimer = setInterval(refreshWhisperModels, 1000);
+    } else if (!dl.in_progress && whisperPollTimer) {
+      clearInterval(whisperPollTimer);
+      whisperPollTimer = null;
+    }
+
+    const list = document.getElementById('whisperModelList');
+    list.innerHTML = (st.models || []).map(m => {
+      const badges = [];
+      if (m.recommended) badges.push('<span class="badge">Recomendado</span>');
+      if (m.active) badges.push('<span class="badge ok">Ativo</span>');
+      else if (m.installed) badges.push('<span class="badge ok">Instalado</span>');
+      else badges.push('<span class="badge warn">Não baixado</span>');
+
+      const btns = [];
+      if (!m.installed) {
+        btns.push(`<button class="btn" ${dl.in_progress ? 'disabled' : ''} onclick="downloadWhisperModel('${esc(m.id)}')">Baixar (${m.size_mb} MB)</button>`);
+      } else {
+        if (!m.active) btns.push(`<button class="btn" onclick="selectWhisperModel('${esc(m.id)}')">Ativar</button>`);
+        btns.push(`<button class="btn danger" ${dl.in_progress ? 'disabled' : ''} onclick="deleteWhisperModel('${esc(m.id)}')">Remover</button>`);
+      }
+      return `<div style="border:1px solid var(--border);border-radius:6px;padding:8px;background:var(--panel)">
+        <div class="row" style="justify-content:space-between">
+          <b style="font-size:13px">${esc(m.name)}</b>
+          <div class="row">${badges.join('')}</div>
+        </div>
+        <div class="muted" style="margin:4px 0 8px">${esc(m.description)}</div>
+        <div class="row">${btns.join('')}</div>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    document.getElementById('whisperEngineNote').textContent = 'Erro ao consultar modelos: ' + e.message;
+  }
+}
+
+async function downloadWhisperModel(id) {
+  try {
+    await api('/api/transcription/models/download', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model_id: id })
+    });
+    refreshWhisperModels();
+  } catch (e) { alert('Erro: ' + e.message); }
+}
+
+async function selectWhisperModel(id) {
+  try {
+    await api('/api/transcription/models/select', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model_id: id })
+    });
+    refreshWhisperModels();
+  } catch (e) { alert('Erro: ' + e.message); }
+}
+
+async function deleteWhisperModel(id) {
+  if (!confirm('Remover modelo local ' + id + ' do dispositivo?')) return;
+  try {
+    await api('/api/transcription/models/' + encodeURIComponent(id), { method: 'DELETE' });
+    refreshWhisperModels();
+  } catch (e) { alert('Erro: ' + e.message); }
+}
+
+function showTab(name, btn) {
+  document.querySelectorAll('main > section').forEach(s => s.classList.add('hidden'));
+  document.getElementById('tab-' + name).classList.remove('hidden');
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+}
+
+function toggleDriverFields() {
+  const d = document.getElementById('chDriver').value;
+  document.getElementById('f-whatsapp').classList.toggle('hidden', d !== 'whatsapp');
+  document.getElementById('f-telegram').classList.toggle('hidden', d !== 'telegram');
+  document.getElementById('f-token').classList.toggle('hidden', !['discord', 'slack'].includes(d));
+  document.getElementById('f-slack').classList.toggle('hidden', d !== 'slack');
+  document.getElementById('f-imap').classList.toggle('hidden', d !== 'imap');
+  document.getElementById('f-routing').classList.toggle('hidden', d === 'imap');
+}
+
+function toggleGroupScope() {
+  const grpOn = document.getElementById('chCaptureGroups').checked;
+  const mode = document.getElementById('chGroupMode').value;
+  document.getElementById('chGroupScopeBox').classList.toggle('hidden', !grpOn);
+  document.getElementById('chAllowedGroupsWrap').classList.toggle('hidden', !(grpOn && mode === 'selected'));
+}
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const txt = await r.text();
+  let data = {};
+  try { data = JSON.parse(txt); } catch { data = { raw: txt }; }
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+
+function splitCSV(v) {
+  return (v || '').split(',').map(x => x.trim()).filter(Boolean);
+}
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+async function saveChannel() {
+  const d = document.getElementById('chDriver').value;
+  const capDirect = document.getElementById('chCaptureDirect').checked;
+  const capGroups = document.getElementById('chCaptureGroups').checked;
+  const grpMode = document.getElementById('chGroupMode').value;
+  const allowedGroups = (capGroups && grpMode === 'selected') ? splitCSV(document.getElementById('chAllowedGroups').value) : [];
+
+  const payload = {
+    id: document.getElementById('chId').value.trim(),
+    label: document.getElementById('chLabel').value.trim(),
+    driver: d,
+    enabled: document.getElementById('chEnabled').checked,
+    filters: {
+      capture_direct: capDirect,
+      capture_groups: capGroups,
+      allowed_groups: allowedGroups,
+      block_chats: splitCSV(document.getElementById('chBlock').value),
+    },
+    credentials: {
+      phone_hint: document.getElementById('chPhone').value.trim(),
+      telegram_app_id: parseInt(document.getElementById('chTgAppId').value || '0', 10) || 0,
+      telegram_app_hash: document.getElementById('chTgAppHash').value.trim(),
+      bot_token: document.getElementById('chBotToken').value.trim(),
+      app_token: document.getElementById('chAppToken').value.trim(),
+      imap_host: document.getElementById('chImapHost').value.trim(),
+      imap_port: parseInt(document.getElementById('chImapPort').value || '993', 10) || 993,
+      imap_username: document.getElementById('chImapUser').value.trim(),
+      imap_password: document.getElementById('chImapPass').value,
+    }
+  };
+  const chWh = document.getElementById('chWhUrl').value.trim();
+  if (chWh) payload.webhook = { url: chWh };
+  try {
+    await api('/api/channels', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+    document.getElementById('chMsg').textContent = 'Canal salvo com sucesso.';
+    refreshAll();
+  } catch (e) {
+    document.getElementById('chMsg').textContent = 'Erro: ' + e.message;
+  }
+}
+
+async function openFilterEditor(chId) {
+  if (pairTimer) { clearInterval(pairTimer); pairTimer = null; }
+  activePairChannel = null;
+  document.getElementById('sidePanelTitle').textContent = 'Filtros & Grupos — ' + chId;
+  const panel = document.getElementById('sidePanel');
+  panel.innerHTML = 'Carregando filtros e grupos descobertos de <b>' + esc(chId) + '</b>...';
+
+  try {
+    const data = await api('/api/channels/' + encodeURIComponent(chId) + '/groups');
+    const flt = data.filters || {};
+    const groups = data.groups || [];
+    const capDirect = flt.capture_direct !== false;
+    const capGroups = flt.capture_groups !== false && flt.ignore_groups !== true;
+    const selected = flt.allowed_groups || [];
+    const selectedSet = new Set(selected.map(x => x.toLowerCase()));
+    const onlySelected = selected.length > 0;
+
+    let html = `
+      <label class="check"><input type="checkbox" id="edDirect" ${capDirect ? 'checked' : ''}> Redirecionar mensagens diretas (1:1)</label>
+      <label class="check"><input type="checkbox" id="edGroups" ${capGroups ? 'checked' : ''} onchange="toggleEdGroups()"> Redirecionar grupos / canais</label>
+      <div id="edGrpWrap" class="${capGroups ? '' : 'hidden'}">
+        <label>Quais grupos redirecionar?</label>
+        <select id="edGrpMode" onchange="toggleEdGroups()">
+          <option value="all" ${!onlySelected ? 'selected' : ''}>Todos os grupos</option>
+          <option value="selected" ${onlySelected ? 'selected' : ''}>Apenas grupos selecionados</option>
+        </select>
+        <div id="edSelWrap" class="${onlySelected ? '' : 'hidden'}">
+          <div class="row" style="margin-top:8px">
+            <button class="btn sec" onclick="openFilterEditor('${esc(chId)}')">Atualizar Lista de Grupos</button>
+          </div>
+          <div class="grp-list" id="edGrpList">
+            ${groups.length === 0
+              ? '<div class="muted">Nenhum grupo descoberto ainda (pareie/conecte o canal ou informe IDs/nomes abaixo).</div>'
+              : groups.map(g => {
+                  const isSel = selectedSet.has((g.id || '').toLowerCase()) || selectedSet.has((g.name || '').toLowerCase());
+                  return `<label class="check"><input type="checkbox" class="edGrpChk" value="${esc(g.id)}" ${isSel ? 'checked' : ''}> ${esc(g.name || g.id)} <span class="muted">(${esc(g.id)})</span></label>`;
+                }).join('')}
+          </div>
+          <label>Adicionar grupos extras manualmente (ID ou nome, separados por vírgula)</label>
+          <input id="edExtraGrps" value="${esc(selected.filter(s => !groups.some(g => (g.id||'').toLowerCase()===s.toLowerCase() || (g.name||'').toLowerCase()===s.toLowerCase())).join(', '))}" placeholder="ex: Suporte VIP, 120363000@g.us">
+        </div>
+      </div>
+      <label>Blocklist de chats (separados por vírgula)</label>
+      <input id="edBlockChats" value="${esc((flt.block_chats || []).join(', '))}">
+      <div class="row" style="margin-top:10px">
+        <button class="btn" onclick="saveChannelFilters('${esc(chId)}')">Salvar Filtros</button>
+      </div>
+      <div class="muted" id="edFltMsg" style="margin-top:6px"></div>
+    `;
+    panel.innerHTML = html;
+  } catch (e) {
+    panel.innerHTML = '<span style="color:var(--err)">Erro: ' + esc(e.message) + '</span>';
+  }
+}
+
+function toggleEdGroups() {
+  const on = document.getElementById('edGroups').checked;
+  const mode = document.getElementById('edGrpMode').value;
+  document.getElementById('edGrpWrap').classList.toggle('hidden', !on);
+  document.getElementById('edSelWrap').classList.toggle('hidden', !(on && mode === 'selected'));
+}
+
+async function saveChannelFilters(chId) {
+  const prev = (channelConfigsById[chId] && channelConfigsById[chId].filters) || {};
+  const capDirect = document.getElementById('edDirect').checked;
+  const capGroups = document.getElementById('edGroups').checked;
+  const mode = document.getElementById('edGrpMode').value;
+  let allowedGroups = [];
+  if (capGroups && mode === 'selected') {
+    document.querySelectorAll('.edGrpChk:checked').forEach(el => allowedGroups.push(el.value));
+    splitCSV(document.getElementById('edExtraGrps').value).forEach(x => {
+      if (!allowedGroups.includes(x)) allowedGroups.push(x);
+    });
+  }
+  const nextFilters = {
+    ...prev,
+    capture_direct: capDirect,
+    capture_groups: capGroups,
+    ignore_groups: !capGroups,
+    allowed_groups: allowedGroups,
+    block_chats: splitCSV(document.getElementById('edBlockChats').value),
+  };
+  try {
+    await api('/api/channels/' + encodeURIComponent(chId) + '/filters', {
+      method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(nextFilters)
+    });
+    document.getElementById('edFltMsg').textContent = 'Filtros salvos com sucesso.';
+    refreshAll();
+  } catch (e) {
+    document.getElementById('edFltMsg').textContent = 'Erro: ' + e.message;
+  }
+}
+
+async function startPair(chId, driver, extra = {}) {
+  activePairChannel = { id: chId, driver };
+  document.getElementById('sidePanelTitle').textContent = 'Pareamento — ' + chId;
+  const panel = document.getElementById('sidePanel');
+  panel.innerHTML = 'Iniciando pareamento somente leitura para <b>' + esc(chId) + '</b>...';
+  try {
+    const st = await api('/api/channels/' + encodeURIComponent(chId) + '/pair', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(extra)
+    });
+    renderPairState(chId, driver, st);
+    if (pairTimer) clearInterval(pairTimer);
+    pairTimer = setInterval(async () => {
+      if (!activePairChannel) return;
+      try {
+        const s = await api('/api/status');
+        const found = (s.channels || []).find(c => c.channel_id === activePairChannel.id);
+        if (found) renderPairState(activePairChannel.id, activePairChannel.driver, found);
+        if (found && found.status === 'connected') { clearInterval(pairTimer); refreshAll(); }
+      } catch {}
+    }, 3000);
+  } catch (e) {
+    panel.innerHTML = '<span style="color:var(--err)">Erro: ' + esc(e.message) + '</span>';
+  }
+}
+
+function renderPairState(chId, driver, st) {
+  const panel = document.getElementById('sidePanel');
+  let html = '<div><b>' + esc(chId) + '</b> — status: <span class="badge ' + (st.status==='connected'?'ok':'warn') + '">' + esc(st.status) + '</span></div>';
+  if (st.identity) html += '<div class="muted">Identidade: ' + esc(st.identity) + '</div>';
+  if (st.note) html += '<p class="muted">' + esc(st.note) + '</p>';
+  if (st.qr_payload) {
+    html += '<div class="qrbox"><img src="/api/channels/' + encodeURIComponent(chId) + '/qr.svg?t=' + Date.now() + '" alt="QR Code"></div>';
+  }
+  if (st.pair_code_8) {
+    html += '<div><div class="muted">Código de 8 dígitos (WhatsApp):</div><div class="code8">' + esc(st.pair_code_8) + '</div></div>';
+  }
+  if (driver === 'whatsapp' && st.status !== 'connected') {
+    html += '<label>Ou parear no mesmo celular via código de 8 dígitos (DDI+DDD+Número)</label>' +
+      '<div class="row"><input id="pairPhoneIn" placeholder="+5511999990000" style="flex:1">' +
+      '<button class="btn" onclick="startPair(\'' + esc(chId) + '\',\'whatsapp\',{phone:document.getElementById(\'pairPhoneIn\').value})">Gerar Código</button></div>';
+  }
+  if (driver === 'telegram' && st.status !== 'connected') {
+    if (st.status === 'awaiting_code') {
+      html += '<label>Código de 5 dígitos enviado ao Telegram</label><div class="row"><input id="tgCodeIn" style="flex:1">' +
+        '<button class="btn" onclick="startPair(\'' + esc(chId) + '\',\'telegram\',{auth_code:document.getElementById(\'tgCodeIn\').value})">Confirmar Código</button></div>';
+    } else if (st.status === 'awaiting_2fa') {
+      html += '<label>Senha 2FA do Telegram</label><div class="row"><input id="tg2faIn" type="password" style="flex:1">' +
+        '<button class="btn" onclick="startPair(\'' + esc(chId) + '\',\'telegram\',{password_2fa:document.getElementById(\'tg2faIn\').value})">Confirmar 2FA</button></div>';
+    } else {
+      html += '<label>Ou login por telefone no mesmo celular</label><div class="row"><input id="tgPhoneIn" placeholder="+5511999990000" style="flex:1">' +
+        '<button class="btn sec" onclick="startPair(\'' + esc(chId) + '\',\'telegram\',{phone:document.getElementById(\'tgPhoneIn\').value})">Enviar Código</button></div>';
+    }
+  }
+  panel.innerHTML = html;
+}
+
+async function chAction(chId, act) {
+  try {
+    const res = await api('/api/channels/' + encodeURIComponent(chId) + '/' + act, { method: 'POST' });
+    if (act === 'test' && res.message) alert(res.message);
+    refreshAll();
+  } catch (e) { alert('Erro: ' + e.message); }
+}
+
+async function deleteCh(chId) {
+  if (!confirm('Remover canal ' + chId + '?')) return;
+  try {
+    await api('/api/channels/' + encodeURIComponent(chId), { method: 'DELETE' });
+    refreshAll();
+  } catch (e) { alert('Erro: ' + e.message); }
+}
+
+async function loadSettings() {
+  const s = await api('/api/settings');
+  if (s.webhook) {
+    document.getElementById('whUrl').value = s.webhook.url || '';
+    document.getElementById('whSecret').value = s.webhook.secret || '';
+    document.getElementById('whBearer').checked = s.webhook.send_bearer_auth !== false;
+  }
+  if (s.delivery) {
+    document.getElementById('delMode').value = s.delivery.mode || 'outbox';
+    document.getElementById('delDeleteOn2xx').checked = s.delivery.delete_on_delivery !== false;
+  }
+  if (s.zero_media) {
+    document.getElementById('zmEnabled').checked = s.zero_media.enabled === true;
+    document.getElementById('zmStrip').checked = s.zero_media.strip_attachments !== false;
+    document.getElementById('zmPlaceholder').checked = !!s.zero_media.placeholder_on_empty_body;
+  }
+  if (s.transcription) {
+    document.getElementById('trEnabled').checked = !!s.transcription.enabled;
+    document.getElementById('trDispatch').value = s.transcription.dispatch_mode || 'async';
+    document.getElementById('trProvider').value = s.transcription.provider || 'openai_compatible';
+    document.getElementById('trEndpoint').value = s.transcription.endpoint_url || '';
+    document.getElementById('trKey').value = s.transcription.api_key || '';
+    document.getElementById('trModel').value = s.transcription.model || 'whisper-1';
+    document.getElementById('trLang').value = s.transcription.language || '';
+    toggleTranscriptionFields();
+  }
+  if (s.redaction) {
+    document.getElementById('redEnabled').checked = s.redaction.enabled !== false;
+    document.getElementById('redOtp').checked = !!s.redaction.enable_otp_rule;
+    document.getElementById('redRep').value = s.redaction.replacement || '[REDACTED:{{rule}}]';
+    document.getElementById('redDisabled').value = (s.redaction.disabled_rules || []).join(', ');
+  }
+}
+
+async function saveSettings() {
+  const payload = {
+    webhook: {
+      url: document.getElementById('whUrl').value.trim(),
+      secret: document.getElementById('whSecret').value.trim(),
+      send_bearer_auth: document.getElementById('whBearer').checked,
+    },
+    delivery: {
+      mode: document.getElementById('delMode').value,
+      delete_on_delivery: document.getElementById('delDeleteOn2xx').checked,
+    },
+    zero_media: {
+      enabled: document.getElementById('zmEnabled').checked,
+      strip_attachments: document.getElementById('zmStrip').checked,
+      placeholder_on_empty_body: document.getElementById('zmPlaceholder').checked,
+    },
+    transcription: {
+      enabled: document.getElementById('trEnabled').checked,
+      dispatch_mode: document.getElementById('trDispatch').value,
+      provider: document.getElementById('trProvider').value,
+      endpoint_url: document.getElementById('trEndpoint').value.trim(),
+      api_key: document.getElementById('trKey').value.trim(),
+      model: document.getElementById('trModel').value.trim(),
+      language: document.getElementById('trLang').value.trim(),
+    },
+    redaction: {
+      enabled: document.getElementById('redEnabled').checked,
+      enable_otp_rule: document.getElementById('redOtp').checked,
+      replacement: document.getElementById('redRep').value.trim(),
+      disabled_rules: splitCSV(document.getElementById('redDisabled').value),
+    }
+  };
+  try {
+    await api('/api/settings', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+    alert('Configurações salvas.');
+    refreshAll();
+    if (document.getElementById('trProvider').value === 'whisper_local') {
+      refreshWhisperModels();
+    }
+  } catch (e) { alert('Erro: ' + e.message); }
+}
+
+async function testWebhook() {
+  const out = document.getElementById('whTestOut');
+  out.classList.remove('hidden');
+  out.textContent = 'Enviando evento de teste...';
+  try {
+    const r = await fetch('/api/webhook/test', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        url: document.getElementById('whUrl').value.trim(),
+        secret: document.getElementById('whSecret').value.trim(),
+        send_bearer_auth: document.getElementById('whBearer').checked,
+      })
+    });
+    out.textContent = JSON.stringify(await r.json(), null, 2);
+  } catch (e) { out.textContent = 'Erro: ' + e.message; }
+}
+
+async function testRedaction() {
+  const out = document.getElementById('redOut');
+  out.classList.remove('hidden');
+  try {
+    const res = await api('/api/redact/test', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        text: document.getElementById('redSample').value,
+        config: {
+          enabled: document.getElementById('redEnabled').checked,
+          enable_otp_rule: document.getElementById('redOtp').checked,
+          replacement: document.getElementById('redRep').value.trim(),
+          disabled_rules: splitCSV(document.getElementById('redDisabled').value),
+        }
+      })
+    });
+    out.textContent = JSON.stringify(res, null, 2);
+  } catch (e) { out.textContent = 'Erro: ' + e.message; }
+}
+
+async function retryDead() {
+  try {
+    const res = await api('/api/outbox/retry', { method: 'POST' });
+    alert('Reenfileirados: ' + (res.retried || 0));
+    refreshAll();
+  } catch (e) { alert('Erro: ' + e.message); }
+}
+
+function summarizeRouting(cfg) {
+  if (!cfg || cfg.driver === 'imap') return '';
+  const f = cfg.filters || {};
+  const d = f.capture_direct !== false;
+  const g = f.capture_groups !== false && f.ignore_groups !== true;
+  const sel = f.allowed_groups || [];
+  const parts = [];
+  parts.push(d ? 'Diretas: ON' : 'Diretas: OFF');
+  if (!g) parts.push('Grupos: OFF');
+  else if (sel.length > 0) parts.push('Grupos: ' + sel.length + ' selecionado(s)');
+  else parts.push('Grupos: Todos');
+  return parts.join(' • ');
+}
+
+async function refreshAll() {
+  try {
+    const [st, chData, ob] = await Promise.all([
+      api('/api/status'),
+      api('/api/channels'),
+      api('/api/outbox'),
+    ]);
+    document.getElementById('verBadge').textContent = 'v' + (st.version || 'dev');
+    if (st.disclaimer) document.getElementById('disclaimerBox').textContent = st.disclaimer;
+
+    channelConfigsById = {};
+    (chData.channels || []).forEach(item => { channelConfigsById[item.config.id] = item.config; });
+
+    const chs = st.channels || [];
+    document.getElementById('kChannels').textContent = chs.length;
+    document.getElementById('kDelivered').textContent = st.outbox?.delivered_total ?? 0;
+    document.getElementById('kPending').textContent = st.outbox?.pending ?? 0;
+    document.getElementById('kDead').textContent = st.outbox?.dead ?? 0;
+    document.getElementById('kMode').textContent = st.outbox?.mode || '-';
+
+    const list = document.getElementById('channelList');
+    if (chs.length === 0) {
+      list.innerHTML = '<div class="card muted">Nenhum canal cadastrado ainda.</div>';
+    } else {
+      list.innerHTML = chs.map(c => {
+        const cls = c.status === 'connected' ? 'ok' : (c.status === 'error' ? 'err' : 'warn');
+        const pairable = c.driver === 'whatsapp' || c.driver === 'telegram';
+        const routingTxt = summarizeRouting(channelConfigsById[c.channel_id]);
+        return `<div class="card ch-card">
+          <div class="row" style="justify-content:space-between">
+            <b>${esc(c.channel_id)}</b>
+            <span class="badge ${cls}">${esc(c.status)}</span>
+          </div>
+          <div class="muted">${esc(c.label || '')} • ${esc(c.driver)} ${c.identity ? '• ' + esc(c.identity) : ''}</div>
+          ${routingTxt ? `<div class="muted">${esc(routingTxt)}</div>` : ''}
+          <div class="muted">Capturados: ${c.events_captured || 0} ${c.last_error ? '• Erro: ' + esc(c.last_error) : ''}</div>
+          <div class="row">
+            ${pairable ? `<button class="btn" onclick="startPair('${esc(c.channel_id)}','${esc(c.driver)}')">Parear</button>` : ''}
+            ${c.driver !== 'imap' ? `<button class="btn sec" onclick="openFilterEditor('${esc(c.channel_id)}')">Filtros / Grupos</button>` : ''}
+            ${c.driver === 'imap' ? `<button class="btn sec" onclick="chAction('${esc(c.channel_id)}','test')">Testar IMAP</button>` : ''}
+            <button class="btn sec" onclick="chAction('${esc(c.channel_id)}','${c.enabled ? 'pause' : 'resume'}')">${c.enabled ? 'Pausar' : 'Retomar'}</button>
+            ${pairable ? `<button class="btn sec" onclick="chAction('${esc(c.channel_id)}','revoke')">Revogar</button>` : ''}
+            <button class="btn danger" onclick="deleteCh('${esc(c.channel_id)}')">Remover</button>
+          </div>
+        </div>`;
+      }).join('');
+    }
+    document.getElementById('outboxLog').textContent = JSON.stringify(ob, null, 2);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+toggleDriverFields();
+toggleGroupScope();
+toggleTranscriptionFields();
+loadSettings().then(() => refreshWhisperModels()).catch(() => {});
+refreshAll();
+setInterval(() => { refreshAll(); refreshWhisperModels(); }, 5000);
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Binaries and build outputs
+/bin/
+/dist/
+/.cache/
+/mirrortap
+/mirrortap.exe
+
+# Local runtime state & secrets
+/data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+mirrortap.yaml
+mirrortap.json
+.env
+
+# Android build artifacts & generated jniLibs
+android/.gradle/
+android/local.properties
+android/app/build/
+android/build/
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.keystore
+*.jks

@@ -1,0 +1,174 @@
+package whatsapp
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+	waAdv "go.mau.fi/whatsmeow/proto/waAdv"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/fratuci-labs/mirrortap/internal/config"
+	"github.com/fratuci-labs/mirrortap/internal/event"
+)
+
+func TestTranslateMessageCreateEditDeleteAndAudio(t *testing.T) {
+	chat := types.NewJID("5511999990000", types.DefaultUserServer)
+	ts := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+
+	// 1. Text message creation
+	msgEvt := &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chat, Sender: chat, IsFromMe: false},
+			ID:            "3EB0CREATE",
+			PushName:      "Alice",
+			Timestamp:     ts,
+		},
+		Message: &waE2E.Message{Conversation: proto.String("Olá mundo")},
+	}
+	ev, ok := TranslateMessage("ch_main", msgEvt, "")
+	if !ok {
+		t.Fatal("expected create translated")
+	}
+	if ev.EventType != event.EventMessageCreated || ev.BodyText != "Olá mundo" || ev.Direction != event.DirectionInbound || ev.SenderID != "5511999990000" {
+		t.Fatalf("unexpected create event: %+v", ev)
+	}
+
+	// 2. Edit via ProtocolMessage_MESSAGE_EDIT
+	editEvt := &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chat, Sender: chat, IsFromMe: true},
+			ID:            "3EB0EDIT",
+			Timestamp:     ts.Add(time.Minute),
+		},
+		Message: &waE2E.Message{
+			ProtocolMessage: &waE2E.ProtocolMessage{
+				Type: waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+				Key:  &waCommon.MessageKey{ID: proto.String("3EB0CREATE")},
+				EditedMessage: &waE2E.Message{
+					Conversation: proto.String("Olá mundo (editado)"),
+				},
+			},
+		},
+	}
+	evEdit, ok := TranslateMessage("ch_main", editEvt, "")
+	if !ok || evEdit.EventType != event.EventMessageEdited || evEdit.TargetMessageID != "3EB0CREATE" || evEdit.Direction != event.DirectionOutbound {
+		t.Fatalf("unexpected edit event: ok=%v ev=%+v", ok, evEdit)
+	}
+
+	// 3. Revoke via ProtocolMessage_REVOKE
+	revEvt := &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chat, Sender: chat},
+			ID:            "3EB0DEL",
+			Timestamp:     ts.Add(2 * time.Minute),
+		},
+		Message: &waE2E.Message{
+			ProtocolMessage: &waE2E.ProtocolMessage{
+				Type: waE2E.ProtocolMessage_REVOKE.Enum(),
+				Key:  &waCommon.MessageKey{ID: proto.String("3EB0CREATE")},
+			},
+		},
+	}
+	evDel, ok := TranslateMessage("ch_main", revEvt, "")
+	if !ok || evDel.EventType != event.EventMessageDeleted || evDel.TargetMessageID != "3EB0CREATE" {
+		t.Fatalf("unexpected delete event: ok=%v ev=%+v", ok, evDel)
+	}
+
+	// 4. Audio voice note
+	audEvt := &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chat, Sender: chat},
+			ID:            "3EB0AUD",
+			Timestamp:     ts,
+		},
+		Message: &waE2E.Message{
+			AudioMessage: &waE2E.AudioMessage{
+				Mimetype:   proto.String("audio/ogg; codecs=opus"),
+				FileLength: proto.Uint64(18432),
+				Seconds:    proto.Uint32(12),
+			},
+		},
+	}
+	evAud, ok := TranslateMessage("ch_main", audEvt, "")
+	if !ok || !evAud.HasAudio() || len(evAud.Attachments) != 1 || evAud.Attachments[0].DurationSeconds != 12 {
+		t.Fatalf("unexpected audio event: ok=%v ev=%+v", ok, evAud)
+	}
+}
+
+func TestReconnectSupervisorRetriesAndStopsOnLogout(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "wa_session.sqlite")
+	src, err := New(config.ChannelConfig{
+		ID:      "ch_wa",
+		Driver:  config.DriverWhatsApp,
+		Enabled: true,
+	}, Options{SessionDBPath: dbPath})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// Seed a synthetic paired device in SQLite.
+	cli, err := src.ensureClient(context.Background())
+	if err != nil {
+		t.Fatalf("ensureClient: %v", err)
+	}
+	ownJID := types.NewJID("550000000100", types.DefaultUserServer)
+	cli.Store.ID = &ownJID
+	cli.Store.Account = &waAdv.ADVSignedDeviceIdentity{
+		Details:             []byte{0x01},
+		AccountSignature:    make([]byte, 64),
+		AccountSignatureKey: make([]byte, 32),
+		DeviceSignature:     make([]byte, 64),
+	}
+	if err := cli.Store.Save(context.Background()); err != nil {
+		t.Fatalf("Store.Save: %v", err)
+	}
+	_ = src.Stop(context.Background())
+
+	var attempts atomic.Int32
+	var connected atomic.Bool
+	connectedCh := make(chan struct{}, 1)
+
+	src.connectRetryBase = 10 * time.Millisecond
+	src.isConnectedFn = func(*whatsmeow.Client) bool { return connected.Load() }
+	src.connectDialer = func(*whatsmeow.Client) error {
+		if attempts.Add(1) < 3 {
+			return errors.New("network not ready")
+		}
+		connected.Store(true)
+		select {
+		case connectedCh <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := src.Start(ctx, func(context.Context, event.IncomingEvent) error { return nil }); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer src.Stop(context.Background())
+
+	select {
+	case <-connectedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timeout waiting for reconnect; attempts=%d", attempts.Load())
+	}
+
+	// Simulate phone unlink -> loggedOut flag stops further reconnects.
+	connected.Store(false)
+	src.handleEvent(&events.LoggedOut{})
+	time.Sleep(30 * time.Millisecond)
+	if src.Status().Status != "disconnected" {
+		t.Fatalf("expected disconnected after LoggedOut, got %+v", src.Status())
+	}
+}
