@@ -61,19 +61,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: android-actions/setup-android@v3
-      - name: Install Android NDK & CMake/Ninja
+      - name: Install Android SDK, NDK & CMake/Ninja
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724"
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build unzip
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$ANDROID_SDK" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            mkdir -p "$ANDROID_SDK/cmdline-tools"
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdtools.zip
+            unzip -q /tmp/cmdtools.zip -d "$ANDROID_SDK/cmdline-tools"
+            mv "$ANDROID_SDK/cmdline-tools/cmdline-tools" "$ANDROID_SDK/cmdline-tools/latest"
+            SDKMANAGER="$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK" --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724"
       - name: Run Android unit tests & build APK
         run: |
           RAW_TAG="${GITHUB_REF_NAME:-${{ inputs.tag }}}"
